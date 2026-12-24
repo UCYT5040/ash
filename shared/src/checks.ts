@@ -38,17 +38,52 @@ export const CheckResultSchema = z.object({
 });
 export type CheckResult = z.infer<typeof CheckResultSchema>;
 
+export const demoLaunchModeSchema = z.enum([
+  "browser",
+  "terminal",
+  "gui",
+  "none",
+]);
+export type DemoLaunchMode = z.infer<typeof demoLaunchModeSchema>;
+
 export const DemoRecipeSchema = z.object({
   kind: z.enum(["live-url", "local", "other"]),
   source: z.enum(["deterministic", "acp"]),
+  launchMode: demoLaunchModeSchema.optional(),
   url: z.string().url().optional(),
+  cwd: z.string().optional(),
   installCmd: z.string().optional(),
+  buildCmd: z.string().optional(),
   startCmd: z.string().optional(),
+  stopCmd: z.string().optional(),
   env: z.record(z.string()).optional(),
   port: z.number().int().positive().optional(),
   notes: z.array(z.string()).optional(),
 });
 export type DemoRecipe = z.infer<typeof DemoRecipeSchema>;
+
+export const demoStatusSchema = z.enum([
+  "idle",
+  "preparing",
+  "running",
+  "stopping",
+  "stopped",
+  "error",
+]);
+export type DemoStatus = z.infer<typeof demoStatusSchema>;
+
+export const DemoStateSchema = z.object({
+  projectId: z.string().min(1),
+  programSlug: z.string().min(1),
+  status: demoStatusSchema,
+  launchMode: demoLaunchModeSchema.optional(),
+  url: z.string().url().optional(),
+  sessionId: z.string().optional(),
+  startedAt: z.string().datetime().optional(),
+  stoppedAt: z.string().datetime().optional(),
+  lastError: z.string().optional(),
+});
+export type DemoState = z.infer<typeof DemoStateSchema>;
 
 export const AuditBundleSchema = z.object({
   projectId: z.string(),
