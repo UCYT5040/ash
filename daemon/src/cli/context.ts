@@ -1,6 +1,7 @@
 import { AriAdapter } from "../ari/adapter";
 import { createSqliteAuditStore } from "../audit/sqlite-store";
 import type { AuditStore } from "../audit/types";
+import { createSqliteBrowserScriptStore, type BrowserScriptStore } from "../runner/browser-scripts";
 import { createSqliteDemoStore, type DemoStore } from "../runner/demo-store";
 import {
   CREDENTIAL_ENV_VAR,
@@ -68,6 +69,7 @@ export interface CliContext {
   getDecisionClient(): Promise<DecisionClientResolution>;
   openAuditStore(): AuditStore;
   openDemoStore(): DemoStore;
+  openBrowserScriptStore(): BrowserScriptStore;
 }
 
 export function createCliContext(options: GlobalOptions, userAgent?: string): CliContext {
@@ -165,5 +167,6 @@ export function createCliContext(options: GlobalOptions, userAgent?: string): Cl
     getDecisionClient,
     openAuditStore: () => createSqliteAuditStore(),
     openDemoStore: () => createSqliteDemoStore(),
+    openBrowserScriptStore: () => createSqliteBrowserScriptStore(),
   };
 }

@@ -1,5 +1,8 @@
 import { rm } from "node:fs/promises";
 import type { DemoLaunchMode, DemoState } from "@ash/shared";
+import { buildBottlesStopArgs, detectBottlesCli } from "./bottles";
+import type { BrowserScript } from "./browser-scripts";
+import { launchControlledChromium, stopControlledChromium } from "./chromium";
 import type { DemoRecord, DemoStore } from "./demo-store";
 import {
   buildTerminalSpawnArgs,
@@ -86,6 +89,10 @@ export interface StartDemoOptions {
   isCli?: boolean;
   clipboardOnly?: boolean;
   needsSudo?: boolean;
+  browserMode?: "default" | "chromium";
+  chromiumPath?: string;
+  browserScripts?: readonly BrowserScript[];
+  bottleName?: string;
   title?: string;
   env?: PlatformEnvironment;
 }
@@ -115,6 +122,46 @@ export class DemoLauncher {
         );
       }
       const url = validateHttpUrl(options.url);
+      const scripts = options.browserScripts ?? [];
+      const useChromium = options.browserMode === "chromium" || scripts.length > 0;
+
+      if (useChromium) {
+        const handle = await launchControlledChromium({
+          url,
+          binary: options.chromiumPath,
+          scripts,
+        });
+        const state: DemoState = {
+          projectId: options.projectId,
+          programSlug: options.programSlug,
+          status: "running",
+          launchMode: "browser",
+          url,
+          startedAt: now,
+        };
+        const record: DemoRecord = {
+          programSlug: options.programSlug,
+          projectId: options.projectId,
+          backend: null,
+          containerName: null,
+          pid: handle.pid,
+          scratchDir: null,
+          profileDir: handle.profileDir,
+          cdpPort: handle.cdpPort,
+          commandLine: url,
+          state,
+        };
+        this.store.upsert(record);
+        const scriptNote =
+          handle.injectedScripts.length > 0
+            ? ` (injected ${handle.injectedScripts.length} script(s): ${handle.injectedScripts.join(", ")})`
+            : "";
+        return {
+          record,
+          note: `Opened ${url} in controlled Chromium (CDP port ${handle.cdpPort})${scriptNote}.`,
+        };
+      }
+
       await openUrlInBrowser(url, env);
       const state: DemoState = {
         projectId: options.projectId,
@@ -339,6 +386,7 @@ export class DemoLauncher {
       containerName: interactive.containerName ?? null,
       pid: proc.pid ?? null,
       scratchDir: interactive.scratchDir ?? null,
+      bottleName: runner.backend === "bottles" ? (options.bottleName ?? null) : null,
       commandLine: interactive.displayCommand,
       state,
     };
@@ -356,7 +404,12 @@ export class DemoLauncher {
       return null;
     }
 
-    if (runner) {
+    if (existing.profileDir) {
+      await stopControlledChromium({
+        pid: existing.pid,
+        profileDir: existing.profileDir,
+      });
+    } else if (runner) {
       await runner.stop({
         containerName: existing.containerName ?? undefined,
         pid: existing.pid ?? undefined,
@@ -369,6 +422,16 @@ export class DemoLauncher {
           stderr: "ignore",
         });
         await proc.exited.catch(() => {});
+      }
+      if (existing.backend === "bottles" && existing.bottleName) {
+        const cli = await detectBottlesCli();
+        if (cli) {
+          const proc = Bun.spawn([...cli.prefix, ...buildBottlesStopArgs(existing.bottleName)], {
+            stdout: "ignore",
+            stderr: "ignore",
+          });
+          await proc.exited.catch(() => {});
+        }
       }
       if (existing.pid && existing.pid > 0) {
         try {
@@ -387,6 +450,8 @@ export class DemoLauncher {
       containerName: null,
       pid: null,
       scratchDir: null,
+      profileDir: null,
+      cdpPort: null,
       state: {
         ...existing.state,
         status: "stopped",

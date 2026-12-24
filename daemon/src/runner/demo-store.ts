@@ -12,6 +12,9 @@ export interface DemoRecord {
   containerName: string | null;
   pid: number | null;
   scratchDir: string | null;
+  profileDir?: string | null;
+  cdpPort?: number | null;
+  bottleName?: string | null;
   commandLine: string | null;
   state: DemoState;
 }
@@ -23,6 +26,9 @@ interface DemoRow {
   container_name: string | null;
   pid: number | null;
   scratch_dir: string | null;
+  profile_dir: string | null;
+  cdp_port: number | null;
+  bottle_name: string | null;
   command_line: string | null;
   state_json: string;
 }
@@ -35,12 +41,22 @@ const SCHEMA_SQL = `
     container_name TEXT,
     pid INTEGER,
     scratch_dir TEXT,
+    profile_dir TEXT,
+    cdp_port INTEGER,
+    bottle_name TEXT,
     command_line TEXT,
     state_json TEXT NOT NULL,
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     PRIMARY KEY (program_slug, project_id)
   );
 `;
+
+function ensureColumn(db: Database, column: string, definition: string): void {
+  const info = db.query<{ name: string }, []>("PRAGMA table_info(demos)").all();
+  if (!info.some((col) => col.name === column)) {
+    db.exec(`ALTER TABLE demos ADD COLUMN ${column} ${definition}`);
+  }
+}
 
 function rowToRecord(row: DemoRow): DemoRecord {
   return {
@@ -50,6 +66,9 @@ function rowToRecord(row: DemoRow): DemoRecord {
     containerName: row.container_name,
     pid: row.pid,
     scratchDir: row.scratch_dir,
+    profileDir: row.profile_dir ?? null,
+    cdpPort: row.cdp_port ?? null,
+    bottleName: row.bottle_name ?? null,
     commandLine: row.command_line,
     state: DemoStateSchema.parse(JSON.parse(row.state_json)),
   };
@@ -76,6 +95,9 @@ export class SqliteDemoStore implements DemoStore {
     this.db.exec("PRAGMA journal_mode = WAL;");
     this.db.exec("PRAGMA busy_timeout = 5000;");
     this.db.exec(SCHEMA_SQL);
+    ensureColumn(this.db, "profile_dir", "TEXT");
+    ensureColumn(this.db, "cdp_port", "INTEGER");
+    ensureColumn(this.db, "bottle_name", "TEXT");
   }
 
   get(programSlug: string, projectId: string): DemoRecord | null {
@@ -113,15 +135,21 @@ export class SqliteDemoStore implements DemoStore {
            container_name,
            pid,
            scratch_dir,
+           profile_dir,
+           cdp_port,
+           bottle_name,
            command_line,
            state_json,
            updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
          ON CONFLICT(program_slug, project_id) DO UPDATE SET
            backend = excluded.backend,
            container_name = excluded.container_name,
            pid = excluded.pid,
            scratch_dir = excluded.scratch_dir,
+           profile_dir = excluded.profile_dir,
+           cdp_port = excluded.cdp_port,
+           bottle_name = excluded.bottle_name,
            command_line = excluded.command_line,
            state_json = excluded.state_json,
            updated_at = excluded.updated_at`,
@@ -133,6 +161,9 @@ export class SqliteDemoStore implements DemoStore {
         record.containerName,
         record.pid,
         record.scratchDir,
+        record.profileDir ?? null,
+        record.cdpPort ?? null,
+        record.bottleName ?? null,
         record.commandLine,
         JSON.stringify(validated),
       );

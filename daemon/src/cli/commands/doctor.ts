@@ -2,6 +2,9 @@ import type { Command } from "commander";
 import { AriAdapter } from "../../ari/adapter";
 import { getGitVersion } from "../../checks/repo";
 import { CREDENTIAL_ENV_VAR, type LoadedCredential } from "../../config/credentials";
+import { resolveRunnerConfig } from "../../config/store";
+import { detectBottlesCli, listBottlesDetailed } from "../../runner/bottles";
+import { findChromiumBinary, getChromiumVersion } from "../../runner/chromium";
 import { detectContainerRuntime } from "../../runner/resolve";
 import type { CliContext } from "../context";
 
@@ -214,6 +217,79 @@ export function registerDoctorCommand(
           status: "warn",
           detail: "neither podman nor docker found (isolated demos unavailable; host requires --sandbox host)",
         });
+      }
+
+      // 7. Chromium (optional; for controlled browser demos)
+      const loadedConfig = await ctx.loadConfig().catch(() => ({}));
+      const runnerConfig = resolveRunnerConfig(loadedConfig);
+      const chromeBinary = findChromiumBinary({ preferred: runnerConfig.chromiumPath });
+      if (chromeBinary) {
+        const chromeVersion = await getChromiumVersion(chromeBinary);
+        checks.push({
+          name: "chromium",
+          status: "ok",
+          detail: chromeVersion ? `${chromeVersion} (${chromeBinary})` : chromeBinary,
+        });
+      } else {
+        checks.push({
+          name: "chromium",
+          status: "warn",
+          detail: "Chrome/Chromium not found (controlled browser demos unavailable)",
+        });
+      }
+
+      // 8. Bottles (optional; Linux only, no default bottle name)
+      if (process.platform === "linux") {
+        const bottlesCli = await detectBottlesCli();
+        if (!bottlesCli) {
+          checks.push({
+            name: "bottles",
+            status: "warn",
+            detail: "bottles-cli not found (Windows exe demos on Linux unavailable)",
+          });
+        } else {
+          const bottles = await listBottlesDetailed(bottlesCli);
+          const listNote =
+            bottles.length > 0
+              ? `available: ${bottles
+                  .map((b) =>
+                    b.sandboxed === true
+                      ? `${b.name} [sandboxed]`
+                      : b.sandboxed === false
+                        ? `${b.name} [unsandboxed]`
+                        : b.name,
+                  )
+                  .join(", ")}`
+              : "no bottles found";
+          if (!runnerConfig.bottleName) {
+            checks.push({
+              name: "bottles",
+              status: "warn",
+              detail: `${bottlesCli.mode} bottles-cli found (${listNote}); set runner.bottleName in config.json (sandboxed Bottle recommended)`,
+            });
+          } else {
+            const match = bottles.find((b) => b.name === runnerConfig.bottleName);
+            if (!match) {
+              checks.push({
+                name: "bottles",
+                status: "warn",
+                detail: `${bottlesCli.mode} bottles-cli found, but configured bottle "${runnerConfig.bottleName}" not found (${listNote})`,
+              });
+            } else if (match.sandboxed === false) {
+              checks.push({
+                name: "bottles",
+                status: "warn",
+                detail: `${bottlesCli.mode} bottles-cli, bottle "${match.name}" is NOT sandboxed (enabling sandboxing is recommended)`,
+              });
+            } else {
+              checks.push({
+                name: "bottles",
+                status: "ok",
+                detail: `${bottlesCli.mode} bottles-cli, configured bottle "${match.name}"${match.sandboxed ? " [sandboxed]" : ""} found`,
+              });
+            }
+          }
+        }
       }
 
       const hasFailure = checks.some((check) => check.status === "fail");

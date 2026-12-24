@@ -50,7 +50,7 @@ export interface ResolvedDecisionsConfig {
   model: string;
 }
 
-export const runnerBackendSchema = z.enum(["auto", "podman", "docker", "host"]);
+export const runnerBackendSchema = z.enum(["auto", "podman", "docker", "bottles", "host"]);
 export type RunnerBackendOption = z.infer<typeof runnerBackendSchema>;
 
 export const runnerConfigSchema = z.object({
@@ -61,6 +61,8 @@ export const runnerConfigSchema = z.object({
   pidsLimit: z.number().int().positive().optional(),
   terminal: z.string().min(1).optional(),
   browser: z.enum(["default", "chromium"]).optional(),
+  chromiumPath: z.string().min(1).optional(),
+  bottleName: z.string().min(1).optional(),
 });
 export type RunnerConfig = z.infer<typeof runnerConfigSchema>;
 
@@ -72,6 +74,8 @@ export interface ResolvedRunnerConfig {
   pidsLimit: number;
   terminal?: string;
   browser: "default" | "chromium";
+  chromiumPath?: string;
+  bottleName?: string;
 }
 
 export const configSchema = z.object({
@@ -224,5 +228,11 @@ export function resolveRunnerConfig(config: AshConfig): ResolvedRunnerConfig {
       ? { terminal: config.runner.terminal.trim() }
       : {}),
     browser: config.runner?.browser ?? "default",
+    ...(config.runner?.chromiumPath?.trim()
+      ? { chromiumPath: config.runner.chromiumPath.trim() }
+      : {}),
+    ...(config.runner?.bottleName?.trim()
+      ? { bottleName: config.runner.bottleName.trim() }
+      : {}),
   };
 }

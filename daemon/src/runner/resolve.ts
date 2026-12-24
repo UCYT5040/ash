@@ -1,4 +1,5 @@
 import type { ResolvedRunnerConfig, RunnerBackendOption } from "../config/store";
+import { BottlesCommandRunner, detectBottlesCli, type BottlesCliInfo } from "./bottles";
 import { ContainerCommandRunner } from "./container";
 import { HostCommandRunner } from "./host";
 import { RunnerError, type CommandRunner } from "./types";
@@ -44,15 +45,51 @@ export async function detectContainerRuntime(
 
 export interface ResolveRunnerOptions {
   backendOverride?: RunnerBackendOption;
+  bottleNameOverride?: string;
   runnerConfig?: Partial<ResolvedRunnerConfig>;
   which?: (cmd: string) => string | null;
   scratchRoot?: string;
+  bottlesCli?: BottlesCliInfo | null;
+}
+
+export async function resolveBottlesRunner(
+  options: ResolveRunnerOptions = {},
+): Promise<BottlesCommandRunner> {
+  if (process.platform !== "linux") {
+    throw new RunnerError(
+      "The Bottles backend is only supported on Linux.",
+      "BOTTLES_UNSUPPORTED_PLATFORM",
+    );
+  }
+  const bottleName = options.bottleNameOverride?.trim() || options.runnerConfig?.bottleName?.trim();
+  if (!bottleName) {
+    throw new RunnerError(
+      "No Bottle name specified. Pass --bottle <name> or set runner.bottleName in config.json. We strongly recommend using a dedicated sandboxed Bottle.",
+      "MISSING_BOTTLE",
+      2,
+    );
+  }
+  const cli = options.bottlesCli !== undefined ? options.bottlesCli : await detectBottlesCli();
+  if (!cli) {
+    throw new RunnerError(
+      "Bottles CLI was not found (checked native bottles-cli and Flatpak com.usebottles.bottles).",
+      "RUNTIME_UNAVAILABLE",
+    );
+  }
+  return new BottlesCommandRunner({ cli, bottleName });
 }
 
 export function resolveCommandRunner(options: ResolveRunnerOptions = {}): CommandRunner {
   const which = options.which ?? ((cmd: string) => Bun.which(cmd));
   const requested: RunnerBackendOption =
     options.backendOverride ?? options.runnerConfig?.backend ?? "auto";
+
+  if (requested === "bottles") {
+    throw new RunnerError(
+      "Use resolveBottlesRunner() for the async \"bottles\" backend.",
+      "RUNTIME_UNAVAILABLE",
+    );
+  }
 
   if (requested === "host") {
     return new HostCommandRunner();

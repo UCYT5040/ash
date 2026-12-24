@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
@@ -149,5 +150,53 @@ describe("runner/demo-store", () => {
     store2.remove("prog_1", "sub_1");
     expect(store2.get("prog_1", "sub_1")).toBeNull();
     store2.close();
+  });
+
+  test("migrates legacy demos table to add profile_dir, cdp_port, and bottle_name", async () => {
+    const dir = await makeTempDir();
+    const dbPath = path.join(dir, "legacy.db");
+
+    const raw = new Database(dbPath, { create: true });
+    raw.exec(`
+      CREATE TABLE demos (
+        program_slug TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        backend TEXT,
+        container_name TEXT,
+        pid INTEGER,
+        scratch_dir TEXT,
+        command_line TEXT,
+        state_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (program_slug, project_id)
+      );
+    `);
+    raw.close();
+
+    const store = createSqliteDemoStore(dbPath);
+    store.upsert({
+      programSlug: "prog_1",
+      projectId: "sub_2",
+      backend: null,
+      containerName: null,
+      pid: 999,
+      scratchDir: null,
+      profileDir: "/tmp/chrome-prof",
+      cdpPort: 9222,
+      bottleName: null,
+      commandLine: "https://example.com",
+      state: {
+        projectId: "sub_2",
+        programSlug: "prog_1",
+        status: "running",
+        launchMode: "browser",
+        url: "https://example.com",
+        startedAt: "2026-12-24T20:00:00.000Z",
+      },
+    });
+    const loaded = store.get("prog_1", "sub_2");
+    expect(loaded?.profileDir).toBe("/tmp/chrome-prof");
+    expect(loaded?.cdpPort).toBe(9222);
+    store.close();
   });
 });
