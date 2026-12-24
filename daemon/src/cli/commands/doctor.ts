@@ -1,0 +1,157 @@
+import type { Command } from "commander";
+import { AriAdapter } from "../../ari/adapter";
+import { CREDENTIAL_ENV_VAR, type LoadedCredential } from "../../config/credentials";
+import type { CliContext } from "../context";
+
+export type CheckStatus = "ok" | "warn" | "fail";
+
+export interface DoctorCheck {
+  name: string;
+  status: CheckStatus;
+  detail: string;
+}
+
+export interface DoctorReport {
+  ok: boolean;
+  checks: DoctorCheck[];
+}
+
+function formatMode(mode: number): string {
+  return `0${mode.toString(8).padStart(3, "0")}`;
+}
+
+export function registerDoctorCommand(
+  program: Command,
+  getContext: () => CliContext,
+): void {
+  program
+    .command("doctor")
+    .description("Check local configuration, credentials, and Ari connectivity")
+    .action(async () => {
+      const ctx = getContext();
+      const checks: DoctorCheck[] = [];
+
+      // 1. Bun runtime
+      checks.push({
+        name: "bun",
+        status: "ok",
+        detail: `Bun ${Bun.version}`,
+      });
+
+      // 2. Config file & Zod validity
+      let baseUrl: string | undefined;
+      try {
+        await ctx.loadConfig();
+        baseUrl = await ctx.getBaseUrl();
+        const configPath = ctx.getConfigPath();
+        const fileExists = await Bun.file(configPath).exists();
+        checks.push({
+          name: "config",
+          status: "ok",
+          detail: fileExists
+            ? `${configPath} valid (ariBaseUrl=${baseUrl})`
+            : `no config file at ${configPath}; using defaults (ariBaseUrl=${baseUrl})`,
+        });
+      } catch (err) {
+        checks.push({
+          name: "config",
+          status: "fail",
+          detail: err instanceof Error ? err.message : String(err),
+        });
+      }
+
+      // 3. Credentials source & permissions
+      let credential: LoadedCredential | null = null;
+      try {
+        credential = await ctx.loadCredential();
+        if (!credential) {
+          checks.push({
+            name: "credentials",
+            status: "fail",
+            detail: `no Ari session cookie found (run \`ash login\` or set ${CREDENTIAL_ENV_VAR})`,
+          });
+        } else if (credential.source === "env") {
+          checks.push({
+            name: "credentials",
+            status: "ok",
+            detail: `loaded from ${CREDENTIAL_ENV_VAR} environment variable`,
+          });
+        } else if (credential.source === "keychain") {
+          checks.push({
+            name: "credentials",
+            status: "ok",
+            detail: "loaded from OS secret store (Bun.secrets)",
+          });
+        } else {
+          const modeInfo = credential.fileMode !== undefined ? ` (mode ${formatMode(credential.fileMode)})` : "";
+          const insecure =
+            credential.fileMode !== undefined && (credential.fileMode & 0o077) !== 0;
+          const reason = credential.keychainError ? `; keychain error: ${credential.keychainError}` : "";
+          checks.push({
+            name: "credentials",
+            status: "warn",
+            detail: insecure
+              ? `loaded from plaintext file ${credential.filePath}${modeInfo} — permissions are too open, run chmod 600${reason}`
+              : `loaded from plaintext fallback file ${credential.filePath}${modeInfo}${reason}`,
+          });
+        }
+      } catch (err) {
+        checks.push({
+          name: "credentials",
+          status: "fail",
+          detail: err instanceof Error ? err.message : String(err),
+        });
+      }
+
+      // 4. Live Ari authentication & reachability
+      if (!credential) {
+        checks.push({
+          name: "ari-auth",
+          status: "warn",
+          detail: "skipped (no credentials configured)",
+        });
+      } else if (!baseUrl) {
+        checks.push({
+          name: "ari-auth",
+          status: "warn",
+          detail: "skipped (invalid config)",
+        });
+      } else {
+        try {
+          const adapter = new AriAdapter({ baseUrl, cookie: credential.value });
+          const result = await adapter.verifySession();
+          const countNote =
+            result.programCount !== null
+              ? `, ${result.programCount} program${result.programCount === 1 ? "" : "s"}`
+              : "";
+          checks.push({
+            name: "ari-auth",
+            status: "ok",
+            detail: `authenticated against ${result.baseUrl}${countNote}`,
+          });
+        } catch (err) {
+          checks.push({
+            name: "ari-auth",
+            status: "fail",
+            detail: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+
+      const hasFailure = checks.some((check) => check.status === "fail");
+      const report: DoctorReport = {
+        ok: !hasFailure,
+        checks,
+      };
+
+      ctx.output.data(report, (rep) =>
+        rep.checks
+          .map((check) => `[${check.status}] ${check.name}: ${check.detail}`)
+          .join("\n"),
+      );
+
+      if (hasFailure) {
+        process.exitCode = 1;
+      }
+    });
+}
