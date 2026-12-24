@@ -1,0 +1,31 @@
+{
+  "name": "ash",
+  "private": true,
+  "version": "1.0.0",
+  "description": "ASH (Automated Submission Helper) is a review tool for programs under Hack Club's Ari review platform. It is designed to improve review efficiency without sacrificing quality.",
+  "homepage": "https://github.com/UCYT5040/ASH#readme",
+  "bugs": {
+    "url": "https://github.com/UCYT5040/ASH/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/UCYT5040/ASH.git"
+  },
+  "license": "MIT",
+  "author": "Jeremiah Saunders",
+  "contributors": [
+    {
+      "name": "Utkrishth Anand"
+    },
+    {
+      "name": "Simon Hennig"
+    }
+  ],
+  "type": "commonjs",
+  "main": "index.js",
+  "scripts": {
+    "daemon:dev": "bun --watch daemon/src/index.ts",
+    "typecheck": "bun run --filter '*' typecheck",
+    "test": "bun test"
+  }
+}
