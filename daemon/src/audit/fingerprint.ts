@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { AriProject } from "@ash/shared";
 import type { DecisionProvider } from "../config/store";
 
-export const AUDIT_FINGERPRINT_VERSION = 1;
+export const AUDIT_FINGERPRINT_VERSION = 2;
 
 export interface AuditFingerprintInput {
   programSlug: string;

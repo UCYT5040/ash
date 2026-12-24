@@ -17,6 +17,7 @@ import {
 import type { BrowserScript } from "../../runner/browser-scripts";
 import { DemoLauncher } from "../../runner/demo-launcher";
 import type { DemoRecord } from "../../runner/demo-store";
+import { detectDemoRecipe } from "../../runner/detect-recipe";
 import { detectEnvironment } from "../../runner/platform";
 import { resolveBottlesRunner, resolveCommandRunner } from "../../runner/resolve";
 import { UsageError, type CliContext } from "../context";
@@ -158,23 +159,46 @@ export function registerDemoCommands(
       const backendOverride = parseSandbox(opts.sandbox);
       const browserOverride = parseBrowserMode(opts.browser);
       const network = parseNetwork(opts.network);
-      const port = parsePort(opts.port);
       const effectiveBottle = opts.bottle?.trim() || runnerConfig.bottleName;
 
       let url = opts.url?.trim();
+      let cmd = opts.cmd?.trim();
+      let port = parsePort(opts.port);
       let launchMode: DemoLaunchMode;
+      let detectedNote: string | undefined;
+
       if (opts.launchMode) {
         launchMode = parseLaunchMode(opts.launchMode);
-      } else if (opts.cmd) {
+      } else if (cmd) {
         launchMode = "terminal";
       } else if (url) {
         launchMode = "browser";
       } else {
-        // Fetch Ari project to discover demoUrl when no explicit mode/url/cmd was supplied.
-        const adapter = await ctx.getAriAdapter();
-        const project = await adapter.getProject(target.program, target.id);
-        url = project.ship.demoUrl?.trim() || undefined;
-        launchMode = url ? "browser" : "none";
+        // Reuse latest cached AuditBundle.demoRecipe when available, else detect from Ari project.
+        let recipe = null;
+        const auditStore = ctx.openAuditStore();
+        try {
+          recipe = auditStore.getLatest(target.program, target.id, { includePartial: true })?.bundle.demoRecipe ?? null;
+        } finally {
+          auditStore.close();
+        }
+
+        if (!recipe) {
+          const adapter = await ctx.getAriAdapter();
+          const project = await adapter.getProject(target.program, target.id);
+          recipe = await detectDemoRecipe({ project });
+        }
+
+        if (recipe) {
+          url = url ?? recipe.url;
+          cmd = cmd ?? recipe.startCmd;
+          port = port ?? recipe.port;
+          launchMode = recipe.launchMode ?? (url ? "browser" : cmd ? "terminal" : "none");
+          detectedNote = `Using ${recipe.source} demo recipe (confidence: ${recipe.confidence ?? "medium"}).`;
+        } else {
+          launchMode = "none";
+          detectedNote = "No demo recipe detected; pass --url or --cmd explicitly.";
+        }
       }
 
       let runner;
@@ -213,7 +237,7 @@ export function registerDemoCommands(
           projectId: target.id,
           launchMode,
           url,
-          command: opts.cmd,
+          command: cmd,
           cwd: opts.repo,
           runner,
           image: opts.image,
@@ -229,11 +253,12 @@ export function registerDemoCommands(
           env,
         });
 
+        const combinedNote = [detectedNote, result.note].filter(Boolean).join(" ");
         ctx.output.data(
-          { ...result.record.state, backend: result.record.backend, note: result.note ?? null },
+          { ...result.record.state, backend: result.record.backend, note: combinedNote || null },
           () => {
             const lines = [formatDemoRecordsHuman([result.record])];
-            if (result.note) lines.push(result.note);
+            if (combinedNote) lines.push(combinedNote);
             return lines.join("\n");
           },
         );

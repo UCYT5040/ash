@@ -4,6 +4,7 @@ import {
   type AriProject,
   type AuditBundle,
   type CheckResult,
+  type DemoRecipe,
 } from "@ash/shared";
 import type { DecisionClient } from "../decisions/types";
 import type {
@@ -35,6 +36,7 @@ export interface BuildAuditBundleOptions {
   auditedBy: string;
   sandboxMode?: "container" | "host";
   checks: readonly CheckResult[];
+  demoRecipe?: DemoRecipe | null;
   auditedAt?: Date;
 }
 
@@ -234,7 +236,7 @@ export function buildAuditBundle(options: BuildAuditBundleOptions): AuditBundle 
     auditedBy: options.auditedBy,
     sandboxMode: options.sandboxMode ?? "host",
     checks: [...options.checks],
-    demoRecipe: null,
+    demoRecipe: options.demoRecipe ?? null,
     artifacts: [],
   });
 }

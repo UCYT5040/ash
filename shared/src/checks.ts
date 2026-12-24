@@ -46,9 +46,13 @@ export const demoLaunchModeSchema = z.enum([
 ]);
 export type DemoLaunchMode = z.infer<typeof demoLaunchModeSchema>;
 
+export const demoRecipeConfidenceSchema = z.enum(["high", "medium", "low"]);
+export type DemoRecipeConfidence = z.infer<typeof demoRecipeConfidenceSchema>;
+
 export const DemoRecipeSchema = z.object({
   kind: z.enum(["live-url", "local", "other"]),
   source: z.enum(["deterministic", "acp"]),
+  confidence: demoRecipeConfidenceSchema.optional(),
   launchMode: demoLaunchModeSchema.optional(),
   url: z.string().url().optional(),
   cwd: z.string().optional(),

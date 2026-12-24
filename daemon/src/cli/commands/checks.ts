@@ -14,6 +14,7 @@ import {
 } from "../../checks/runner";
 import type { CheckDefinition, CheckSubresources, RepoHandle } from "../../checks/types";
 import type { DecisionClient } from "../../decisions/types";
+import { detectDemoRecipe } from "../../runner/detect-recipe";
 import { UsageError, type CliContext } from "../context";
 import { formatTable, truncate } from "../output";
 
@@ -110,6 +111,11 @@ function formatAuditBundleHuman(bundle: AuditBundle): string {
   };
   for (const check of bundle.checks) {
     counts[check.status] += 1;
+  }
+  if (bundle.demoRecipe) {
+    lines.push(
+      `Demo recipe: ${bundle.demoRecipe.kind} / ${bundle.demoRecipe.launchMode ?? "-"} (${bundle.demoRecipe.source}, confidence: ${bundle.demoRecipe.confidence ?? "medium"})${bundle.demoRecipe.url ? ` — ${bundle.demoRecipe.url}` : bundle.demoRecipe.startCmd ? ` — ${bundle.demoRecipe.startCmd}` : ""}`,
+    );
   }
   lines.push("");
   lines.push(
@@ -289,6 +295,8 @@ export function registerChecksCommands(
         const auditedBy =
           currentUser?.email || currentUser?.name || currentUser?.id || "ash-cli";
 
+        const demoRecipe = await detectDemoRecipe({ project, repo }).catch(() => null);
+
         const bundle = buildAuditBundle({
           project,
           program: target.program,
@@ -296,6 +304,7 @@ export function registerChecksCommands(
           auditedBy,
           sandboxMode: "host",
           checks: results,
+          demoRecipe,
         });
 
         const hasError = results.some((result) => result.status === "error");

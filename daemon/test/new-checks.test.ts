@@ -166,6 +166,9 @@ describe("new static checks", () => {
       { demoUrl: "https://drive.google.com/file/d/abc/view", expected: "fail" },
       { demoUrl: "https://cdn.example.com/demo.avi", expected: "fail" },
       { demoUrl: "https://cdn.example.com/demo.mov", expected: "fail" },
+      { demoUrl: "https://github.com/ada/test-app", expected: "fail" },
+      { demoUrl: "https://github.com/ada/test-app/releases/latest", expected: "pass" },
+      { demoUrl: "https://ada.github.io/test-app", expected: "pass" },
       { demoUrl: "https://my-app.vercel.app", expected: "pass" },
       {
         demoUrl: "https://my-app.vercel.app",
@@ -375,5 +378,45 @@ describe("new static checks", () => {
     expect(res?.status).toBe("warn");
     expect(res?.severity).toBe("info");
     expect(res?.summary).toContain("2 committed executable");
+  });
+
+  test("demo-host fails on matching repo origin and warns on index.html + /releases", async () => {
+    const customRepoBase = makeProject();
+    const sameOriginProject = makeProject({
+      ship: {
+        ...customRepoBase.ship,
+        repoUrl: "https://git.example.org/ada/site",
+        demoUrl: "https://git.example.org/ada/site",
+      },
+    });
+    const [sameOriginRes] = await runChecks({
+      checks: [demoHostCheck],
+      project: sameOriginProject,
+      program: "p",
+      repo: null,
+    });
+    expect(sameOriginRes?.status).toBe("fail");
+
+    const dir = await makeTempDir();
+    await initGitRepo(dir);
+    await writeFile(path.join(dir, "index.html"), "<h1>Hi</h1>", "utf8");
+    await runGit(["add", "index.html"], { cwd: dir });
+    await runGit(["commit", "-m", "site"], { cwd: dir });
+
+    const releaseWithHtml = makeProject({
+      ship: {
+        ...customRepoBase.ship,
+        repoUrl: "https://github.com/ada/site",
+        demoUrl: "https://github.com/ada/site/releases/latest",
+      },
+    });
+    const [warnRes] = await runChecks({
+      checks: [demoHostCheck],
+      project: releaseWithHtml,
+      program: "p",
+      repo: await openLocalRepo(dir),
+    });
+    expect(warnRes?.status).toBe("warn");
+    expect(warnRes?.summary).toContain("index.html");
   });
 });
