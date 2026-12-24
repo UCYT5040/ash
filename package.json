@@ -29,5 +29,8 @@
     "daemon:dev": "bun --watch daemon/src/index.ts",
     "typecheck": "bun run --filter '*' typecheck",
     "test": "bun test"
+  },
+  "devDependencies": {
+    "typescript": "^7.1.2"
   }
 }
