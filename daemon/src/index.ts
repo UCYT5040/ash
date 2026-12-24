@@ -9,6 +9,7 @@ import { registerDemoCommands } from "./cli/commands/demo";
 import { registerDoctorCommand } from "./cli/commands/doctor";
 import { registerLoginCommands } from "./cli/commands/login";
 import { registerMcpCommand } from "./cli/commands/mcp";
+import { registerTriageCommand } from "./cli/commands/triage";
 import { createCliContext, type CliContext, type GlobalOptions } from "./cli/context";
 import { OutputWriter } from "./cli/output";
 
@@ -92,6 +93,7 @@ async function main(): Promise<void> {
   registerDemoCommands(program, getContext);
   registerAcpCommands(program, getContext);
   registerMcpCommand(program, getContext);
+  registerTriageCommand(program, getContext);
   registerDoctorCommand(program, getContext);
   registerAriCommands(program, getContext);
   registerChecksCommands(program, getContext);

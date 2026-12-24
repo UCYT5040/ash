@@ -174,13 +174,22 @@ export function registerDemoCommands(
       } else if (url) {
         launchMode = "browser";
       } else {
-        // Reuse latest cached AuditBundle.demoRecipe when available, else detect from Ari project.
+        // Prefer ACP-saved demo_recipes over cached AuditBundle.demoRecipe, else detect from Ari project.
         let recipe = null;
-        const auditStore = ctx.openAuditStore();
+        const acpStore = ctx.openAcpStore();
         try {
-          recipe = auditStore.getLatest(target.program, target.id, { includePartial: true })?.bundle.demoRecipe ?? null;
+          recipe = acpStore.getDemoRecipe(target.program, target.id);
         } finally {
-          auditStore.close();
+          acpStore.close();
+        }
+
+        if (!recipe) {
+          const auditStore = ctx.openAuditStore();
+          try {
+            recipe = auditStore.getLatest(target.program, target.id, { includePartial: true })?.bundle.demoRecipe ?? null;
+          } finally {
+            auditStore.close();
+          }
         }
 
         if (!recipe) {
