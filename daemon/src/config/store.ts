@@ -17,6 +17,11 @@ export const DEFAULT_DECISIONS_MODELS = {
   gemini: "gemini-decision-2",
 } as const;
 
+export const DEFAULT_BINARY_IMAGE = "debian:bookworm-slim";
+export const DEFAULT_MEMORY_LIMIT = "1g";
+export const DEFAULT_CPU_LIMIT = 2;
+export const DEFAULT_PIDS_LIMIT = 256;
+
 const httpUrlSchema = z
   .string()
   .url()
@@ -45,10 +50,35 @@ export interface ResolvedDecisionsConfig {
   model: string;
 }
 
+export const runnerBackendSchema = z.enum(["auto", "podman", "docker", "host"]);
+export type RunnerBackendOption = z.infer<typeof runnerBackendSchema>;
+
+export const runnerConfigSchema = z.object({
+  backend: runnerBackendSchema.optional(),
+  defaultImage: z.string().min(1).optional(),
+  memoryLimit: z.string().min(1).optional(),
+  cpuLimit: z.number().positive().optional(),
+  pidsLimit: z.number().int().positive().optional(),
+  terminal: z.string().min(1).optional(),
+  browser: z.enum(["default", "chromium"]).optional(),
+});
+export type RunnerConfig = z.infer<typeof runnerConfigSchema>;
+
+export interface ResolvedRunnerConfig {
+  backend: RunnerBackendOption;
+  defaultImage?: string;
+  memoryLimit: string;
+  cpuLimit: number;
+  pidsLimit: number;
+  terminal?: string;
+  browser: "default" | "chromium";
+}
+
 export const configSchema = z.object({
   ariBaseUrl: httpUrlSchema.optional(),
   defaultProgram: z.string().min(1).optional(),
   decisions: decisionsConfigSchema.optional(),
+  runner: runnerConfigSchema.optional(),
 });
 export type AshConfig = z.infer<typeof configSchema>;
 
@@ -178,5 +208,21 @@ export function resolveDecisionsConfig(config: AshConfig): ResolvedDecisionsConf
     provider,
     endpoint: endpointRaw,
     model,
+  };
+}
+
+export function resolveRunnerConfig(config: AshConfig): ResolvedRunnerConfig {
+  return {
+    backend: config.runner?.backend ?? "auto",
+    ...(config.runner?.defaultImage?.trim()
+      ? { defaultImage: config.runner.defaultImage.trim() }
+      : {}),
+    memoryLimit: config.runner?.memoryLimit?.trim() || DEFAULT_MEMORY_LIMIT,
+    cpuLimit: config.runner?.cpuLimit ?? DEFAULT_CPU_LIMIT,
+    pidsLimit: config.runner?.pidsLimit ?? DEFAULT_PIDS_LIMIT,
+    ...(config.runner?.terminal?.trim()
+      ? { terminal: config.runner.terminal.trim() }
+      : {}),
+    browser: config.runner?.browser ?? "default",
   };
 }

@@ -6,11 +6,15 @@ import {
   BASE_URL_ENV_VAR,
   ConfigError,
   DEFAULT_ARI_BASE_URL,
+  DEFAULT_CPU_LIMIT,
   DEFAULT_DECISIONS_ENDPOINTS,
   DEFAULT_DECISIONS_MODELS,
+  DEFAULT_MEMORY_LIMIT,
+  DEFAULT_PIDS_LIMIT,
   readConfig,
   resolveBaseUrl,
   resolveDecisionsConfig,
+  resolveRunnerConfig,
   writeConfig,
 } from "../src/config/store";
 
@@ -98,6 +102,38 @@ describe("config/store", () => {
       provider: "gemini",
       endpoint: "https://proxy.example/v1beta/decisions",
       model: "gemini-decision-custom",
+    });
+  });
+
+  test("resolveRunnerConfig applies safe defaults and preserves overrides", () => {
+    expect(resolveRunnerConfig({})).toEqual({
+      backend: "auto",
+      memoryLimit: DEFAULT_MEMORY_LIMIT,
+      cpuLimit: DEFAULT_CPU_LIMIT,
+      pidsLimit: DEFAULT_PIDS_LIMIT,
+      browser: "default",
+    });
+
+    expect(
+      resolveRunnerConfig({
+        runner: {
+          backend: "podman",
+          defaultImage: "ubuntu:24.04",
+          memoryLimit: "2g",
+          cpuLimit: 4,
+          pidsLimit: 512,
+          terminal: "ptyxis",
+          browser: "chromium",
+        },
+      }),
+    ).toEqual({
+      backend: "podman",
+      defaultImage: "ubuntu:24.04",
+      memoryLimit: "2g",
+      cpuLimit: 4,
+      pidsLimit: 512,
+      terminal: "ptyxis",
+      browser: "chromium",
     });
   });
 });

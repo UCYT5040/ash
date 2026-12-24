@@ -2,6 +2,7 @@ import type { Command } from "commander";
 import { AriAdapter } from "../../ari/adapter";
 import { getGitVersion } from "../../checks/repo";
 import { CREDENTIAL_ENV_VAR, type LoadedCredential } from "../../config/credentials";
+import { detectContainerRuntime } from "../../runner/resolve";
 import type { CliContext } from "../context";
 
 export type CheckStatus = "ok" | "warn" | "fail";
@@ -196,6 +197,22 @@ export function registerDoctorCommand(
           name: "decisions",
           status: "warn",
           detail: err instanceof Error ? err.message : String(err),
+        });
+      }
+
+      // 6. Container runtime (optional; host requires explicit opt-in)
+      const runtime = await detectContainerRuntime();
+      if (runtime) {
+        checks.push({
+          name: "runner",
+          status: "ok",
+          detail: `${runtime.backend}: ${runtime.version}`,
+        });
+      } else {
+        checks.push({
+          name: "runner",
+          status: "warn",
+          detail: "neither podman nor docker found (isolated demos unavailable; host requires --sandbox host)",
         });
       }
 

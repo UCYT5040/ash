@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { registerAriCommands } from "./cli/commands/ari";
 import { registerChecksCommands } from "./cli/commands/checks";
 import { registerDecisionsCommands } from "./cli/commands/decisions";
+import { registerDemoCommands } from "./cli/commands/demo";
 import { registerDoctorCommand } from "./cli/commands/doctor";
 import { registerLoginCommands } from "./cli/commands/login";
 import { createCliContext, type CliContext, type GlobalOptions } from "./cli/context";
@@ -86,6 +87,7 @@ async function main(): Promise<void> {
 
   registerLoginCommands(program, getContext);
   registerDecisionsCommands(program, getContext);
+  registerDemoCommands(program, getContext);
   registerDoctorCommand(program, getContext);
   registerAriCommands(program, getContext);
   registerChecksCommands(program, getContext);
