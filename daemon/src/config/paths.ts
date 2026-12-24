@@ -67,3 +67,28 @@ export function getRepoCacheDir(cacheDir?: string, options: PathOptions = {}): s
   const dir = cacheDir ?? getCacheDir(options);
   return join(dir, "repos");
 }
+
+export function getDataDir(options: PathOptions = {}): string {
+  const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
+  const homeDir = options.homeDir ?? os.homedir();
+
+  if (platform === "win32") {
+    const localAppData = env.LOCALAPPDATA || path.win32.join(homeDir, "AppData", "Local");
+    return path.win32.join(localAppData, APP_NAME);
+  }
+
+  if (platform === "darwin") {
+    return path.posix.join(homeDir, "Library", "Application Support", APP_NAME);
+  }
+
+  const xdgDataHome = env.XDG_DATA_HOME || path.posix.join(homeDir, ".local", "share");
+  return path.posix.join(xdgDataHome, APP_NAME);
+}
+
+export function getAuditsDbPath(dataDir?: string, options: PathOptions = {}): string {
+  const platform = options.platform ?? process.platform;
+  const join = platform === "win32" ? path.win32.join : path.posix.join;
+  const dir = dataDir ?? getDataDir(options);
+  return join(dir, "audits.db");
+}

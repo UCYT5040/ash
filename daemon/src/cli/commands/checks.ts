@@ -1,6 +1,8 @@
 import type { AuditBundle, CheckTier } from "@ash/shared";
 import type { Command } from "commander";
 import { parseProjectTarget } from "../../ari/adapter";
+import { computeAuditFingerprint } from "../../audit/fingerprint";
+import type { AuditStore } from "../../audit/types";
 import { selectChecks } from "../../checks/registry";
 import { ensureRepoCloned, openLocalRepo } from "../../checks/repo";
 import {
@@ -25,6 +27,7 @@ interface CheckRunOptions {
   skip?: string;
   repo?: string;
   fetch?: boolean;
+  cache?: boolean;
   timeout?: string;
   withSubresources?: boolean;
 }
@@ -148,6 +151,7 @@ export function registerChecksCommands(
     .option("--skip <ids>", "comma-separated check IDs to skip")
     .option("--repo <localPath>", "use an existing local git checkout instead of cloning")
     .option("--no-fetch", "reuse cached repository without running git fetch")
+    .option("--no-cache", "ignore cached audit results and re-run checks")
     .option("--timeout <ms>", `per-check timeout in milliseconds (default: ${DEFAULT_CHECK_TIMEOUT_MS})`)
     .option("--with-subresources", "fetch timeline, makers, and README before running checks")
     .action(async (targetInput: string, opts: CheckRunOptions) => {
@@ -224,38 +228,97 @@ export function registerChecksCommands(
 
       let decisions: DecisionClient | null = null;
       let decisionsReason: string | undefined;
+      let decisionsIdentity: { provider: "jev" | "gemini"; model: string } | null = null;
       if (checksRequireDecisions(selected)) {
         const resolution = await ctx.getDecisionClient();
         decisions = resolution.client;
         decisionsReason = resolution.reason;
+        if (resolution.client) {
+          decisionsIdentity = {
+            provider: resolution.client.provider,
+            model: resolution.client.model,
+          };
+        }
       }
-
-      const results = await runChecks({
-        checks: selected,
-        project,
-        program: target.program,
-        repo,
-        repoError,
-        decisions,
-        decisionsReason,
-        subresources,
-        timeoutMs,
-      });
 
       const commitSha =
         repo?.commitSha || project.evidence.commits[0]?.hash || "unknown";
-      const auditedBy =
-        currentUser?.email || currentUser?.name || currentUser?.id || "ash-cli";
+      const isPartial = Boolean(opts.only || opts.skip);
+      const canUseCache = !opts.repo;
+      const shouldReadCache = canUseCache && opts.cache !== false;
 
-      const bundle = buildAuditBundle({
-        project,
-        program: target.program,
-        commitSha,
-        auditedBy,
-        sandboxMode: "host",
-        checks: results,
-      });
+      let auditStore: AuditStore | null = null;
+      try {
+        const fingerprint = canUseCache
+          ? computeAuditFingerprint({
+              programSlug: target.program,
+              project,
+              commitSha,
+              checkIds: selected.map((c) => c.id),
+              decisions: decisionsIdentity,
+            })
+          : null;
 
-      ctx.output.data(bundle, formatAuditBundleHuman);
+        if (canUseCache) {
+          auditStore = ctx.openAuditStore();
+        }
+
+        if (auditStore && fingerprint && shouldReadCache) {
+          const cached = auditStore.getByFingerprint(fingerprint);
+          if (cached) {
+            ctx.output.info(
+              `Using cached audit (${fingerprint.slice(0, 12)}, audited ${cached.auditedAt}). Pass --no-cache to re-run.`,
+            );
+            ctx.output.data(cached.bundle, formatAuditBundleHuman);
+            return;
+          }
+        }
+
+        const results = await runChecks({
+          checks: selected,
+          project,
+          program: target.program,
+          repo,
+          repoError,
+          decisions,
+          decisionsReason,
+          subresources,
+          timeoutMs,
+        });
+
+        const auditedBy =
+          currentUser?.email || currentUser?.name || currentUser?.id || "ash-cli";
+
+        const bundle = buildAuditBundle({
+          project,
+          program: target.program,
+          commitSha,
+          auditedBy,
+          sandboxMode: "host",
+          checks: results,
+        });
+
+        const hasError = results.some((result) => result.status === "error");
+        if (auditStore && fingerprint && !hasError) {
+          auditStore.save({
+            fingerprint,
+            programSlug: target.program,
+            projectId: project.ship.id,
+            commitSha,
+            shipVersion: project.ship.version,
+            ingestVersion: project.ship.ingestVersion,
+            snapshotVersion: project.snapshot.version,
+            auditedAt: bundle.auditedAt,
+            auditedBy: bundle.auditedBy,
+            isPartial,
+            bundle,
+            syncedAt: null,
+          });
+        }
+
+        ctx.output.data(bundle, formatAuditBundleHuman);
+      } finally {
+        auditStore?.close();
+      }
     });
 }

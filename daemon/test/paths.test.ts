@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import path from "node:path";
 import {
+  getAuditsDbPath,
   getCacheDir,
   getConfigDir,
   getConfigPath,
   getCredentialsFilePath,
+  getDataDir,
   getRepoCacheDir,
 } from "../src/config/paths";
 
@@ -96,5 +98,39 @@ describe("config/paths", () => {
         homeDir: "C:\\Users\\alice",
       }),
     ).toBe("C:\\Users\\alice\\AppData\\Local\\ash\\Cache");
+  });
+
+  test("resolves cross-platform data dir and audits db path", () => {
+    expect(
+      getAuditsDbPath(undefined, {
+        platform: "linux",
+        env: { XDG_DATA_HOME: "/tmp/xdg-data" },
+        homeDir: "/home/alice",
+      }),
+    ).toBe("/tmp/xdg-data/ash/audits.db");
+
+    expect(
+      getDataDir({
+        platform: "linux",
+        env: {},
+        homeDir: "/home/alice",
+      }),
+    ).toBe("/home/alice/.local/share/ash");
+
+    expect(
+      getDataDir({
+        platform: "darwin",
+        env: {},
+        homeDir: "/Users/alice",
+      }),
+    ).toBe("/Users/alice/Library/Application Support/ash");
+
+    expect(
+      getDataDir({
+        platform: "win32",
+        env: { LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local" },
+        homeDir: "C:\\Users\\alice",
+      }),
+    ).toBe("C:\\Users\\alice\\AppData\\Local\\ash");
   });
 });
