@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import path from "node:path";
-import { getConfigDir, getConfigPath, getCredentialsFilePath } from "../src/config/paths";
+import {
+  getCacheDir,
+  getConfigDir,
+  getConfigPath,
+  getCredentialsFilePath,
+  getRepoCacheDir,
+} from "../src/config/paths";
 
 describe("config/paths", () => {
   test("uses XDG_CONFIG_HOME on linux when set", () => {
@@ -56,5 +62,39 @@ describe("config/paths", () => {
 
   test("honors explicit config path override", () => {
     expect(getConfigPath("./my-config.json")).toBe(path.resolve("./my-config.json"));
+  });
+
+  test("resolves cross-platform cache and repo cache dirs", () => {
+    expect(
+      getRepoCacheDir(undefined, {
+        platform: "linux",
+        env: { XDG_CACHE_HOME: "/tmp/xdg-cache" },
+        homeDir: "/home/alice",
+      }),
+    ).toBe("/tmp/xdg-cache/ash/repos");
+
+    expect(
+      getCacheDir({
+        platform: "linux",
+        env: {},
+        homeDir: "/home/alice",
+      }),
+    ).toBe("/home/alice/.cache/ash");
+
+    expect(
+      getCacheDir({
+        platform: "darwin",
+        env: {},
+        homeDir: "/Users/alice",
+      }),
+    ).toBe("/Users/alice/Library/Caches/ash");
+
+    expect(
+      getCacheDir({
+        platform: "win32",
+        env: { LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local" },
+        homeDir: "C:\\Users\\alice",
+      }),
+    ).toBe("C:\\Users\\alice\\AppData\\Local\\ash\\Cache");
   });
 });

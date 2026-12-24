@@ -42,3 +42,28 @@ export function getCredentialsFilePath(configDir?: string, options: PathOptions 
   const dir = configDir ?? getConfigDir(options);
   return join(dir, "credentials.json");
 }
+
+export function getCacheDir(options: PathOptions = {}): string {
+  const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
+  const homeDir = options.homeDir ?? os.homedir();
+
+  if (platform === "win32") {
+    const localAppData = env.LOCALAPPDATA || path.win32.join(homeDir, "AppData", "Local");
+    return path.win32.join(localAppData, APP_NAME, "Cache");
+  }
+
+  if (platform === "darwin") {
+    return path.posix.join(homeDir, "Library", "Caches", APP_NAME);
+  }
+
+  const xdgCacheHome = env.XDG_CACHE_HOME || path.posix.join(homeDir, ".cache");
+  return path.posix.join(xdgCacheHome, APP_NAME);
+}
+
+export function getRepoCacheDir(cacheDir?: string, options: PathOptions = {}): string {
+  const platform = options.platform ?? process.platform;
+  const join = platform === "win32" ? path.win32.join : path.posix.join;
+  const dir = cacheDir ?? getCacheDir(options);
+  return join(dir, "repos");
+}

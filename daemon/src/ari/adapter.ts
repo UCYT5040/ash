@@ -445,6 +445,23 @@ export class AriAdapter {
     };
   }
 
+  async getCurrentUser(): Promise<{ id: string; name?: string; email?: string } | null> {
+    const res = await this.fetchDataNodes("/");
+    const user = res.merged.user;
+    if (!user || typeof user !== "object") {
+      return null;
+    }
+    const candidate = user as { id?: unknown; name?: unknown; email?: unknown };
+    if (typeof candidate.id !== "string") {
+      return null;
+    }
+    return {
+      id: candidate.id,
+      ...(typeof candidate.name === "string" ? { name: candidate.name } : {}),
+      ...(typeof candidate.email === "string" ? { email: candidate.email } : {}),
+    };
+  }
+
   async listPrograms(): Promise<AriPrograms> {
     const res = await this.fetchDataNodes("/programs");
     this.assertNoErrorNodes(res);

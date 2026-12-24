@@ -1,0 +1,379 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import type { AriProject } from "@ash/shared";
+import { openLocalRepo, runGit } from "../src/checks/repo";
+import { runChecks } from "../src/checks/runner";
+import { committedExecutablesCheck } from "../src/checks/static/committed-executables";
+import { demoHostCheck } from "../src/checks/static/demo-host";
+import { newCommitsCheck } from "../src/checks/static/new-commits";
+import { otherContributorsCheck } from "../src/checks/static/other-contributors";
+import { readmeAuthorCheck } from "../src/checks/static/readme-author";
+import { extractReadmeLinks, readmeLinksCheck } from "../src/checks/static/readme-links";
+import { sourceCodeCheck } from "../src/checks/static/source-code";
+
+const tempDirs: string[] = [];
+
+async function makeTempDir(): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "ash-new-checks-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function makeProject(overrides: Partial<AriProject> = {}): AriProject {
+  return {
+    ship: {
+      id: "sub_1",
+      projectId: "proj_1",
+      title: "Test App",
+      description: "Test",
+      author: "Ada Lovelace",
+      authorSlackId: null,
+      status: "pending",
+      ingestVersion: 1,
+      version: 1,
+      track: "software",
+      repoUrl: "https://github.com/ada/test-app",
+      extraRepoUrls: [],
+      demoUrl: null,
+      thumbnailUrl: null,
+      meta: null,
+      color: "#338eda",
+      receivedAt: "2026-12-24T00:00:00.000Z",
+      ago: "1h",
+      priority: false,
+    },
+    collaborators: null,
+    makers: [
+      {
+        name: "Ada Lovelace",
+        email: "ada@example.com",
+        slackId: null,
+        hackatimeUserId: null,
+      },
+    ],
+    authors: [{ name: "Ada Lovelace", email: "ada@example.com" }],
+    hackatimeProjects: [],
+    fileHours: null,
+    pastProjects: [],
+    evidence: { commits: [], clips: [], devlogs: [] },
+    hours: {
+      hackatimeSeconds: 3600,
+      devlogSeconds: 0,
+      lapseSeconds: 0,
+      afterLastCommitSeconds: 0,
+      programSeconds: 0,
+      aiDiscountedSeconds: 0,
+    },
+    settlementEvidence: {
+      commits: [],
+      devlogs: [],
+      clips: [],
+      ship: { hackatimeSeconds: 3600, afterLastCommitSeconds: 0, programSeconds: 0 },
+      collaborators: [],
+    },
+    deductionLabel: null,
+    automaticCutNotes: [],
+    rules: { hoursJustification: false, allowDeflation: false },
+    update: null,
+    warnings: [],
+    liveChecks: null,
+    snapshot: { version: 1, synced: true, syncedAgo: "1m", issue: null },
+    checklist: [],
+    fixes: [],
+    snippets: [],
+    customFields: [],
+    pastReviews: [],
+    draft: null,
+    recorded: null,
+    lock: { claimable: true, mine: false, readOnly: false, byName: null },
+    viewer: {
+      canReview: true,
+      canSecondPass: false,
+      canOverride: false,
+      canUseVms: false,
+      canViewReviewed: true,
+      operatesProgram: false,
+      isPoc: false,
+    },
+    state: {
+      decided: false,
+      closed: false,
+      secondPass: false,
+      heldByViewer: false,
+      canEditHeld: false,
+      canRevert: false,
+      canManageVm: false,
+      canLaunchVm: false,
+      holds: {},
+    },
+    reviewGoal: { weekCount: 0, goal: 10 },
+    nav: { index: 0, total: 1, inQueue: true, previousId: null, nextId: null, track: "software" },
+    vmEnabled: false,
+    vm: null,
+    privatePanels: {},
+    ...overrides,
+  };
+}
+
+async function initGitRepo(dir: string, authorName = "Ada Lovelace", authorEmail = "ada@example.com") {
+  await runGit(["init", "-b", "main"], { cwd: dir });
+  await runGit(["config", "user.name", authorName], { cwd: dir });
+  await runGit(["config", "user.email", authorEmail], { cwd: dir });
+}
+
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+describe("new static checks", () => {
+  test("source-code passes with code files and fails with docs only", async () => {
+    const docsDir = await makeTempDir();
+    await initGitRepo(docsDir);
+    await writeFile(path.join(docsDir, "README.md"), "# Only docs\n", "utf8");
+    await runGit(["add", "README.md"], { cwd: docsDir });
+    await runGit(["commit", "-m", "docs"], { cwd: docsDir });
+
+    const [docsRes] = await runChecks({
+      checks: [sourceCodeCheck],
+      project: makeProject(),
+      program: "p",
+      repo: await openLocalRepo(docsDir),
+    });
+    expect(docsRes?.status).toBe("fail");
+    expect(docsRes?.severity).toBe("blocker");
+
+    const codeDir = await makeTempDir();
+    await initGitRepo(codeDir);
+    await writeFile(path.join(codeDir, "index.ts"), "console.log('hi');\n", "utf8");
+    await runGit(["add", "index.ts"], { cwd: codeDir });
+    await runGit(["commit", "-m", "code"], { cwd: codeDir });
+
+    const [codeRes] = await runChecks({
+      checks: [sourceCodeCheck],
+      project: makeProject(),
+      program: "p",
+      repo: await openLocalRepo(codeDir),
+    });
+    expect(codeRes?.status).toBe("pass");
+  });
+
+  test("demo-host rejects Streamlit, Render, Google Drive, and uncommon video formats", async () => {
+    const cases: Array<{ demoUrl: string; clipUrl?: string; expected: "pass" | "fail" }> = [
+      { demoUrl: "https://my-app.streamlit.app", expected: "fail" },
+      { demoUrl: "https://my-app.onrender.com", expected: "fail" },
+      { demoUrl: "https://drive.google.com/file/d/abc/view", expected: "fail" },
+      { demoUrl: "https://cdn.example.com/demo.avi", expected: "fail" },
+      { demoUrl: "https://cdn.example.com/demo.mov", expected: "fail" },
+      { demoUrl: "https://my-app.vercel.app", expected: "pass" },
+      {
+        demoUrl: "https://my-app.vercel.app",
+        clipUrl: "https://drive.google.com/file/d/xyz/view",
+        expected: "fail",
+      },
+      {
+        demoUrl: "https://my-app.vercel.app",
+        clipUrl: "https://cdn.example.com/clip.mp4",
+        expected: "pass",
+      },
+    ];
+
+    for (const c of cases) {
+      const base = makeProject();
+      const project = makeProject({
+        ship: { ...base.ship, demoUrl: c.demoUrl },
+        evidence: {
+          ...base.evidence,
+          clips: c.clipUrl
+            ? [
+                {
+                  id: "c1",
+                  at: "2026-12-24T00:00:00.000Z",
+                  when: "1h",
+                  lengthSeconds: 30,
+                  note: "",
+                  url: c.clipUrl,
+                  thumbnailUrl: null,
+                  makerId: null,
+                  makerName: null,
+                },
+              ]
+            : [],
+        },
+      });
+      const [res] = await runChecks({
+        checks: [demoHostCheck],
+        project,
+        program: "p",
+        repo: null,
+      });
+      expect(res?.status).toBe(c.expected);
+      expect(res?.severity).toBe("blocker");
+    }
+  });
+
+  test("new-commits warns on 0, passes on >0, and scopes to pastReviews when present", async () => {
+    const [zeroRes] = await runChecks({
+      checks: [newCommitsCheck],
+      project: makeProject(),
+      program: "p",
+      repo: null,
+    });
+    expect(zeroRes?.status).toBe("warn");
+    expect(zeroRes?.severity).toBe("info");
+
+    const commit = (id: string, committedAt: string) => ({
+      id,
+      hash: id,
+      message: "msg",
+      committedAt,
+      when: "now",
+      additions: 1,
+      deletions: 0,
+      codingSeconds: 60,
+      htSeen: true,
+      makerId: null,
+      people: [],
+    });
+
+    const staleAfterReview = makeProject({
+      evidence: {
+        commits: [commit("c1", "2026-12-01T00:00:00.000Z")],
+        clips: [],
+        devlogs: [],
+      },
+      pastReviews: [
+        {
+          reviewId: "r1",
+          shipId: "sub_1",
+          version: 1,
+          decision: "changes",
+          reviewerName: "Rev",
+          reviewerColor: "#000",
+          reviewerSlackId: null,
+          createdAt: "2026-12-10T00:00:00.000Z",
+          when: "14d",
+          approvedSeconds: null,
+          note: null,
+          audit: null,
+          collaboratorNotes: [],
+        },
+      ],
+    });
+    const [staleRes] = await runChecks({
+      checks: [newCommitsCheck],
+      project: staleAfterReview,
+      program: "p",
+      repo: null,
+    });
+    expect(staleRes?.status).toBe("warn");
+
+    const freshAfterReview = makeProject({
+      evidence: {
+        commits: [
+          commit("c1", "2026-12-01T00:00:00.000Z"),
+          commit("c2", "2026-12-15T00:00:00.000Z"),
+        ],
+        clips: [],
+        devlogs: [],
+      },
+      pastReviews: staleAfterReview.pastReviews,
+    });
+    const [freshRes] = await runChecks({
+      checks: [newCommitsCheck],
+      project: freshAfterReview,
+      program: "p",
+      repo: null,
+    });
+    expect(freshRes?.status).toBe("pass");
+    expect(freshRes?.summary).toContain("1 new commit");
+  });
+
+  test("extractReadmeLinks ignores code blocks and handles relative links", () => {
+    const md = [
+      "# Demo",
+      "Check [site](https://example.com) and [guide](./docs/guide.md) and #anchor.",
+      "```md",
+      "[ignored](https://fake.invalid)",
+      "```",
+    ].join("\n");
+    const { externalUrls, relativePaths } = extractReadmeLinks(md);
+    expect(externalUrls).toEqual(["https://example.com/"]);
+    expect(relativePaths).toEqual(["./docs/guide.md"]);
+  });
+
+  test("readme-links fails on broken relative links", async () => {
+    const dir = await makeTempDir();
+    await initGitRepo(dir);
+    await writeFile(path.join(dir, "README.md"), "# Hi\nSee [missing](./missing.md).\n", "utf8");
+    await runGit(["add", "README.md"], { cwd: dir });
+    await runGit(["commit", "-m", "readme"], { cwd: dir });
+
+    const [res] = await runChecks({
+      checks: [readmeLinksCheck],
+      project: makeProject(),
+      program: "p",
+      repo: await openLocalRepo(dir),
+    });
+    expect(res?.status).toBe("fail");
+    expect(res?.severity).toBe("warning");
+  });
+
+  test("readme-author and other-contributors distinguish maker vs stranger", async () => {
+    const dir = await makeTempDir();
+    await initGitRepo(dir, "Ada Lovelace", "ada@example.com");
+    await writeFile(path.join(dir, "README.md"), "# Project\nBuilt by Ada.\n", "utf8");
+    await runGit(["add", "README.md"], { cwd: dir });
+    await runGit(["commit", "-m", "readme by ada"], { cwd: dir });
+
+    const repo = await openLocalRepo(dir);
+    const [authorPass, contribPass] = await runChecks({
+      checks: [readmeAuthorCheck, otherContributorsCheck],
+      project: makeProject(),
+      program: "p",
+      repo,
+    });
+    expect(authorPass?.status).toBe("pass");
+    expect(contribPass?.status).toBe("pass");
+
+    await runGit(["config", "user.name", "Random Stranger"], { cwd: dir });
+    await runGit(["config", "user.email", "stranger@other.org"], { cwd: dir });
+    await writeFile(path.join(dir, "README.md"), "# Project\nWritten by stranger.\n", "utf8");
+    await runGit(["add", "README.md"], { cwd: dir });
+    await runGit(["commit", "-m", "stranger commit"], { cwd: dir });
+
+    const [authorWarn, contribWarn] = await runChecks({
+      checks: [readmeAuthorCheck, otherContributorsCheck],
+      project: makeProject(),
+      program: "p",
+      repo: await openLocalRepo(dir),
+    });
+    expect(authorWarn?.status).toBe("warn");
+    expect(contribWarn?.status).toBe("warn");
+    expect(contribWarn?.summary).toContain("Random Stranger");
+  });
+
+  test("committed-executables detects binary extensions and ELF magic bytes", async () => {
+    const dir = await makeTempDir();
+    await initGitRepo(dir);
+    await writeFile(path.join(dir, "app.exe"), "not real pe", "utf8");
+    await writeFile(
+      path.join(dir, "helper"),
+      Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00]),
+    );
+    await writeFile(path.join(dir, "script.sh"), "#!/bin/sh\necho hi\n", "utf8");
+    await runGit(["add", "."], { cwd: dir });
+    await runGit(["commit", "-m", "bins"], { cwd: dir });
+
+    const [res] = await runChecks({
+      checks: [committedExecutablesCheck],
+      project: makeProject(),
+      program: "p",
+      repo: await openLocalRepo(dir),
+    });
+    expect(res?.status).toBe("warn");
+    expect(res?.severity).toBe("info");
+    expect(res?.summary).toContain("2 committed executable");
+  });
+});

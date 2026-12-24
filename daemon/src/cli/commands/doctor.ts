@@ -1,5 +1,6 @@
 import type { Command } from "commander";
 import { AriAdapter } from "../../ari/adapter";
+import { getGitVersion } from "../../checks/repo";
 import { CREDENTIAL_ENV_VAR, type LoadedCredential } from "../../config/credentials";
 import type { CliContext } from "../context";
 
@@ -38,7 +39,23 @@ export function registerDoctorCommand(
         detail: `Bun ${Bun.version}`,
       });
 
-      // 2. Config file & Zod validity
+      // 2. Git binary (required for cloning submission repositories)
+      const gitVersion = await getGitVersion();
+      if (gitVersion) {
+        checks.push({
+          name: "git",
+          status: "ok",
+          detail: gitVersion,
+        });
+      } else {
+        checks.push({
+          name: "git",
+          status: "fail",
+          detail: "git binary not found in PATH (required for repo-based checks)",
+        });
+      }
+
+      // 3. Config file & Zod validity
       let baseUrl: string | undefined;
       try {
         await ctx.loadConfig();

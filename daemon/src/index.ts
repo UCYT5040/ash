@@ -2,6 +2,7 @@
 import { Command, CommanderError } from "commander";
 import { readFileSync } from "node:fs";
 import { registerAriCommands } from "./cli/commands/ari";
+import { registerChecksCommands } from "./cli/commands/checks";
 import { registerDoctorCommand } from "./cli/commands/doctor";
 import { registerLoginCommands } from "./cli/commands/login";
 import { createCliContext, type CliContext, type GlobalOptions } from "./cli/context";
@@ -85,6 +86,7 @@ async function main(): Promise<void> {
   registerLoginCommands(program, getContext);
   registerDoctorCommand(program, getContext);
   registerAriCommands(program, getContext);
+  registerChecksCommands(program, getContext);
 
   try {
     await program.parseAsync(process.argv);
