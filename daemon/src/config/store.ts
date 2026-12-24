@@ -7,6 +7,16 @@ import { getConfigPath } from "./paths";
 export const DEFAULT_ARI_BASE_URL = "https://ari.hackclub.com";
 export const BASE_URL_ENV_VAR = "ARI_BASE_URL";
 
+export const DEFAULT_DECISIONS_ENDPOINTS = {
+  jev: "https://api.typesafe.ai/v1/systemone",
+  gemini: "https://generativelanguage.googleapis.com/v1beta/decisions",
+} as const;
+
+export const DEFAULT_DECISIONS_MODELS = {
+  jev: "jev-latest",
+  gemini: "gemini-decision-2",
+} as const;
+
 const httpUrlSchema = z
   .string()
   .url()
@@ -19,9 +29,26 @@ const httpUrlSchema = z
     }
   }, "Must be an http:// or https:// URL");
 
+export const decisionProviderSchema = z.enum(["jev", "gemini"]);
+export type DecisionProvider = z.infer<typeof decisionProviderSchema>;
+
+export const decisionsConfigSchema = z.object({
+  provider: decisionProviderSchema.optional(),
+  endpoint: httpUrlSchema.optional(),
+  model: z.string().min(1).optional(),
+});
+export type DecisionsConfig = z.infer<typeof decisionsConfigSchema>;
+
+export interface ResolvedDecisionsConfig {
+  provider: DecisionProvider;
+  endpoint: string;
+  model: string;
+}
+
 export const configSchema = z.object({
   ariBaseUrl: httpUrlSchema.optional(),
   defaultProgram: z.string().min(1).optional(),
+  decisions: decisionsConfigSchema.optional(),
 });
 export type AshConfig = z.infer<typeof configSchema>;
 
@@ -132,4 +159,24 @@ export function resolveBaseUrl(
     config.ariBaseUrl?.trim() ||
     DEFAULT_ARI_BASE_URL;
   return normalizeBaseUrl(candidate);
+}
+
+export function resolveDecisionsConfig(config: AshConfig): ResolvedDecisionsConfig | null {
+  const provider = config.decisions?.provider;
+  if (!provider) {
+    return null;
+  }
+  const endpointRaw = config.decisions?.endpoint?.trim() || DEFAULT_DECISIONS_ENDPOINTS[provider];
+  const endpointParsed = httpUrlSchema.safeParse(endpointRaw);
+  if (!endpointParsed.success) {
+    throw new ConfigError(
+      `Invalid decisions endpoint URL "${endpointRaw}": ${formatZodIssues(endpointParsed.error)}`,
+    );
+  }
+  const model = config.decisions?.model?.trim() || DEFAULT_DECISIONS_MODELS[provider];
+  return {
+    provider,
+    endpoint: endpointRaw,
+    model,
+  };
 }

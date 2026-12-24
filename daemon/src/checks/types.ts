@@ -9,7 +9,9 @@ import type {
   CheckTier,
 } from "@ash/shared";
 
-export type CheckRequirement = "repo" | "timeline" | "makers" | "readme";
+import type { DecisionClient } from "../decisions/types";
+
+export type CheckRequirement = "repo" | "timeline" | "makers" | "readme" | "decisions";
 
 export interface GitCommandOptions {
   signal?: AbortSignal;
@@ -42,6 +44,7 @@ export interface CheckContext {
   readonly project: AriProject;
   readonly program: string;
   readonly repo: RepoHandle | null;
+  readonly decisions: DecisionClient | null;
   readonly subresources: CheckSubresources;
   readonly signal: AbortSignal;
 }

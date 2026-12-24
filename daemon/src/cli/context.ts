@@ -1,11 +1,22 @@
 import { AriAdapter } from "../ari/adapter";
 import {
   CREDENTIAL_ENV_VAR,
+  decisionKeyEnvVar,
+  DECISIONS_KEY_ENV_VAR,
   loadAriCookie,
+  loadDecisionApiKey,
   type LoadedCredential,
 } from "../config/credentials";
 import { getConfigPath } from "../config/paths";
-import { readConfig, resolveBaseUrl, type AshConfig } from "../config/store";
+import {
+  readConfig,
+  resolveBaseUrl,
+  resolveDecisionsConfig,
+  type AshConfig,
+  type ResolvedDecisionsConfig,
+} from "../config/store";
+import { createDecisionClient } from "../decisions/client";
+import type { DecisionClient } from "../decisions/types";
 import { OutputWriter } from "./output";
 
 export class AuthRequiredError extends Error {
@@ -36,6 +47,13 @@ export interface GlobalOptions {
   config?: string;
 }
 
+export interface DecisionClientResolution {
+  client: DecisionClient | null;
+  reason?: string;
+  config?: ResolvedDecisionsConfig;
+  credential?: LoadedCredential;
+}
+
 export interface CliContext {
   readonly output: OutputWriter;
   readonly options: GlobalOptions;
@@ -44,6 +62,7 @@ export interface CliContext {
   getBaseUrl(): Promise<string>;
   loadCredential(): Promise<LoadedCredential | null>;
   getAriAdapter(): Promise<AriAdapter>;
+  getDecisionClient(): Promise<DecisionClientResolution>;
 }
 
 export function createCliContext(options: GlobalOptions, userAgent?: string): CliContext {
@@ -54,6 +73,7 @@ export function createCliContext(options: GlobalOptions, userAgent?: string): Cl
   let baseUrlPromise: Promise<string> | undefined;
   let credentialPromise: Promise<LoadedCredential | null> | undefined;
   let adapterPromise: Promise<AriAdapter> | undefined;
+  let decisionPromise: Promise<DecisionClientResolution> | undefined;
 
   const loadConfig = (): Promise<AshConfig> => {
     if (!configPromise) {
@@ -92,6 +112,43 @@ export function createCliContext(options: GlobalOptions, userAgent?: string): Cl
     return adapterPromise;
   };
 
+  const getDecisionClient = (): Promise<DecisionClientResolution> => {
+    if (!decisionPromise) {
+      decisionPromise = loadConfig().then(async (config) => {
+        const resolved = resolveDecisionsConfig(config);
+        if (!resolved) {
+          return {
+            client: null,
+            reason:
+              "Skipped: no decision provider configured (run `ash decisions login` to choose jev or gemini).",
+          };
+        }
+
+        const credential = await loadDecisionApiKey(resolved.provider);
+        if (!credential) {
+          const provEnv = decisionKeyEnvVar(resolved.provider);
+          return {
+            client: null,
+            config: resolved,
+            reason: `Skipped: no API key found for "${resolved.provider}" (run \`ash decisions login\` or set ${DECISIONS_KEY_ENV_VAR} / ${provEnv}).`,
+          };
+        }
+
+        return {
+          client: createDecisionClient({
+            provider: resolved.provider,
+            endpoint: resolved.endpoint,
+            model: resolved.model,
+            apiKey: credential.value,
+          }),
+          config: resolved,
+          credential,
+        };
+      });
+    }
+    return decisionPromise;
+  };
+
   return {
     output,
     options,
@@ -100,5 +157,6 @@ export function createCliContext(options: GlobalOptions, userAgent?: string): Cl
     getBaseUrl,
     loadCredential,
     getAriAdapter,
+    getDecisionClient,
   };
 }

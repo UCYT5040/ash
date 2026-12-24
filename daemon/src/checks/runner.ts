@@ -5,6 +5,7 @@ import {
   type AuditBundle,
   type CheckResult,
 } from "@ash/shared";
+import type { DecisionClient } from "../decisions/types";
 import type {
   CheckDefinition,
   CheckRequirement,
@@ -20,6 +21,8 @@ export interface RunChecksOptions {
   program: string;
   repo: RepoHandle | null;
   repoError?: string;
+  decisions?: DecisionClient | null;
+  decisionsReason?: string;
   subresources?: CheckSubresources;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -75,6 +78,8 @@ function checkMissingRequirement(
   requires: readonly CheckRequirement[],
   repo: RepoHandle | null,
   repoError: string | undefined,
+  decisions: DecisionClient | null,
+  decisionsReason: string | undefined,
   subresources: CheckSubresources,
 ): { status: "skip" | "error"; summary: string } | null {
   for (const req of requires) {
@@ -89,6 +94,15 @@ function checkMissingRequirement(
         return {
           status: "skip",
           summary: "Skipped: repository was not cloned.",
+        };
+      }
+    } else if (req === "decisions") {
+      if (!decisions) {
+        return {
+          status: "skip",
+          summary:
+            decisionsReason ??
+            "Skipped: no decision provider configured (run `ash decisions login`).",
         };
       }
     } else if (!subresources[req]) {
@@ -106,10 +120,13 @@ async function executeOneCheck(
   options: RunChecksOptions,
 ): Promise<CheckResult> {
   const subresources = options.subresources ?? {};
+  const decisions = options.decisions ?? null;
   const missing = checkMissingRequirement(
     check.requires ?? [],
     options.repo,
     options.repoError,
+    decisions,
+    options.decisionsReason,
     subresources,
   );
   if (missing) {
@@ -134,6 +151,7 @@ async function executeOneCheck(
         project: options.project,
         program: options.program,
         repo: options.repo,
+        decisions,
         subresources,
         signal,
       }),
@@ -197,6 +215,10 @@ async function executeOneCheck(
 
 export function checksRequireRepo(checks: readonly CheckDefinition[]): boolean {
   return checks.some((check) => check.requires?.includes("repo"));
+}
+
+export function checksRequireDecisions(checks: readonly CheckDefinition[]): boolean {
+  return checks.some((check) => check.requires?.includes("decisions"));
 }
 
 export async function runChecks(options: RunChecksOptions): Promise<CheckResult[]> {

@@ -6,8 +6,11 @@ import {
   BASE_URL_ENV_VAR,
   ConfigError,
   DEFAULT_ARI_BASE_URL,
+  DEFAULT_DECISIONS_ENDPOINTS,
+  DEFAULT_DECISIONS_MODELS,
   readConfig,
   resolveBaseUrl,
+  resolveDecisionsConfig,
   writeConfig,
 } from "../src/config/store";
 
@@ -71,5 +74,30 @@ describe("config/store", () => {
         { [BASE_URL_ENV_VAR]: "https://env.example" },
       ),
     ).toBe("https://flag.example");
+  });
+
+  test("resolveDecisionsConfig returns null when provider is unset and fills defaults otherwise", () => {
+    expect(resolveDecisionsConfig({})).toBeNull();
+    expect(resolveDecisionsConfig({ decisions: { endpoint: "https://proxy.example/dec" } })).toBeNull();
+
+    expect(resolveDecisionsConfig({ decisions: { provider: "jev" } })).toEqual({
+      provider: "jev",
+      endpoint: DEFAULT_DECISIONS_ENDPOINTS.jev,
+      model: DEFAULT_DECISIONS_MODELS.jev,
+    });
+
+    expect(
+      resolveDecisionsConfig({
+        decisions: {
+          provider: "gemini",
+          endpoint: "https://proxy.example/v1beta/decisions",
+          model: "gemini-decision-custom",
+        },
+      }),
+    ).toEqual({
+      provider: "gemini",
+      endpoint: "https://proxy.example/v1beta/decisions",
+      model: "gemini-decision-custom",
+    });
   });
 });

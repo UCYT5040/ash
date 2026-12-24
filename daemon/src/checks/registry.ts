@@ -10,6 +10,7 @@ import { readmeLengthCheck } from "./static/readme-length";
 import { readmeLinksCheck } from "./static/readme-links";
 import { repoForkCheck } from "./static/repo-fork";
 import { repoUrlCheck } from "./static/repo-url";
+import { screenshotShowsProgramCheck } from "./static/screenshot-shows-program";
 import { sourceCodeCheck } from "./static/source-code";
 import type { CheckDefinition } from "./types";
 
@@ -26,6 +27,7 @@ export const staticChecks: readonly CheckDefinition[] = [
   repoForkCheck,
   committedExecutablesCheck,
   otherContributorsCheck,
+  screenshotShowsProgramCheck,
 ];
 
 export const allChecks: readonly CheckDefinition[] = [...staticChecks];

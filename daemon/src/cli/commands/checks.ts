@@ -5,11 +5,13 @@ import { selectChecks } from "../../checks/registry";
 import { ensureRepoCloned, openLocalRepo } from "../../checks/repo";
 import {
   buildAuditBundle,
+  checksRequireDecisions,
   checksRequireRepo,
   DEFAULT_CHECK_TIMEOUT_MS,
   runChecks,
 } from "../../checks/runner";
 import type { CheckDefinition, CheckSubresources, RepoHandle } from "../../checks/types";
+import type { DecisionClient } from "../../decisions/types";
 import { UsageError, type CliContext } from "../context";
 import { formatTable, truncate } from "../output";
 
@@ -220,12 +222,22 @@ export function registerChecksCommands(
         }
       }
 
+      let decisions: DecisionClient | null = null;
+      let decisionsReason: string | undefined;
+      if (checksRequireDecisions(selected)) {
+        const resolution = await ctx.getDecisionClient();
+        decisions = resolution.client;
+        decisionsReason = resolution.reason;
+      }
+
       const results = await runChecks({
         checks: selected,
         project,
         program: target.program,
         repo,
         repoError,
+        decisions,
+        decisionsReason,
         subresources,
         timeoutMs,
       });

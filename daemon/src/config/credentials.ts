@@ -3,14 +3,34 @@ import { chmod, mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs
 import path from "node:path";
 import { z } from "zod";
 import { getCredentialsFilePath } from "./paths";
+import type { DecisionProvider } from "./store";
 
 export const CREDENTIAL_ENV_VAR = "ARI_COOKIE";
+export const DECISIONS_KEY_ENV_VAR = "ASH_DECISIONS_API_KEY";
+export const JEV_KEY_ENV_VAR = "TYPESAFE_API_KEY";
+export const GEMINI_KEY_ENV_VAR = "GEMINI_API_KEY";
+
 export const SECRET_SERVICE = "ash";
 export const SECRET_ACCOUNT = "ari-cookie";
 
+export function decisionKeyEnvVar(provider: DecisionProvider): string {
+  return provider === "jev" ? JEV_KEY_ENV_VAR : GEMINI_KEY_ENV_VAR;
+}
+
+export function decisionSecretAccount(provider: DecisionProvider): string {
+  return `decisions-api-key-${provider}`;
+}
+
 const credentialsFileSchema = z.object({
-  ariCookie: z.string().min(1),
+  ariCookie: z.string().min(1).optional(),
+  decisionApiKeys: z
+    .object({
+      jev: z.string().min(1).optional(),
+      gemini: z.string().min(1).optional(),
+    })
+    .optional(),
 });
+type CredentialsFileData = z.infer<typeof credentialsFileSchema>;
 
 export interface SecretStore {
   get(options: { service: string; name: string }): Promise<string | null>;
@@ -29,6 +49,7 @@ export type CredentialSource = "env" | "keychain" | "file";
 export interface LoadedCredential {
   value: string;
   source: CredentialSource;
+  envVar?: string;
   filePath?: string;
   fileMode?: number;
   keychainError?: string;
@@ -109,10 +130,21 @@ export function normalizeCookie(raw: string): string {
   return value;
 }
 
-async function readFallbackFile(
+export function normalizeApiKey(raw: string): string {
+  const value = raw.trim();
+  if (value.length === 0) {
+    throw new CredentialError("API key cannot be empty.");
+  }
+  if (/[\r\n]/.test(value)) {
+    throw new CredentialError("API key must not contain newline characters.");
+  }
+  return value;
+}
+
+async function readFallbackFileData(
   filePath: string,
   platform: NodeJS.Platform,
-): Promise<{ value: string; mode?: number } | null> {
+): Promise<{ data: CredentialsFileData; mode?: number } | null> {
   let text: string;
   try {
     text = await readFile(filePath, "utf8");
@@ -145,22 +177,39 @@ async function readFallbackFile(
     mode = info.mode & 0o777;
   }
 
-  return {
-    value: normalizeCookie(parsed.data.ariCookie),
-    mode,
-  };
+  return { data: parsed.data, mode };
 }
 
-async function writeFallbackFile(
+function isFileDataEmpty(data: CredentialsFileData): boolean {
+  return !data.ariCookie && !data.decisionApiKeys?.jev && !data.decisionApiKeys?.gemini;
+}
+
+async function writeFallbackFileData(
   filePath: string,
-  cookie: string,
+  data: CredentialsFileData,
   platform: NodeJS.Platform,
 ): Promise<void> {
+  const cleaned: CredentialsFileData = {};
+  if (data.ariCookie) {
+    cleaned.ariCookie = data.ariCookie;
+  }
+  const decisionApiKeys: { jev?: string; gemini?: string } = {};
+  if (data.decisionApiKeys?.jev) decisionApiKeys.jev = data.decisionApiKeys.jev;
+  if (data.decisionApiKeys?.gemini) decisionApiKeys.gemini = data.decisionApiKeys.gemini;
+  if (Object.keys(decisionApiKeys).length > 0) {
+    cleaned.decisionApiKeys = decisionApiKeys;
+  }
+
+  if (isFileDataEmpty(cleaned)) {
+    await unlink(filePath).catch(() => {});
+    return;
+  }
+
   const dir = path.dirname(filePath);
   await mkdir(dir, { recursive: true, mode: platform === "win32" ? undefined : 0o700 });
 
   const tmpPath = path.join(dir, `.credentials.${randomBytes(6).toString("hex")}.tmp`);
-  const content = `${JSON.stringify({ ariCookie: cookie }, null, 2)}\n`;
+  const content = `${JSON.stringify(cleaned, null, 2)}\n`;
 
   try {
     await writeFile(tmpPath, content, { encoding: "utf8", mode: 0o600 });
@@ -179,6 +228,28 @@ async function writeFallbackFile(
   }
 }
 
+async function updateFallbackFile(
+  filePath: string,
+  platform: NodeJS.Platform,
+  mutate: (current: CredentialsFileData) => boolean,
+): Promise<boolean> {
+  const existing = await readFallbackFileData(filePath, platform);
+  const current: CredentialsFileData = existing
+    ? {
+        ...existing.data,
+        ...(existing.data.decisionApiKeys
+          ? { decisionApiKeys: { ...existing.data.decisionApiKeys } }
+          : {}),
+      }
+    : {};
+  const changed = mutate(current);
+  if (!changed) {
+    return false;
+  }
+  await writeFallbackFileData(filePath, current, platform);
+  return true;
+}
+
 export async function loadAriCookie(options: CredentialOptions = {}): Promise<LoadedCredential | null> {
   const env = options.env ?? process.env;
   const secretStore = options.secretStore ?? defaultSecretStore;
@@ -190,6 +261,7 @@ export async function loadAriCookie(options: CredentialOptions = {}): Promise<Lo
     return {
       value: normalizeCookie(envValue),
       source: "env",
+      envVar: CREDENTIAL_ENV_VAR,
     };
   }
 
@@ -209,13 +281,13 @@ export async function loadAriCookie(options: CredentialOptions = {}): Promise<Lo
     keychainError = errorMessage(err);
   }
 
-  const fileCred = await readFallbackFile(filePath, platform);
-  if (fileCred) {
+  const fileData = await readFallbackFileData(filePath, platform);
+  if (fileData?.data.ariCookie) {
     return {
-      value: fileCred.value,
+      value: normalizeCookie(fileData.data.ariCookie),
       source: "file",
       filePath,
-      fileMode: fileCred.mode,
+      fileMode: fileData.mode,
       keychainError,
     };
   }
@@ -239,12 +311,19 @@ export async function saveAriCookie(
       name: SECRET_ACCOUNT,
       value: cookie,
     });
-    // Clean up any stale plaintext fallback file once the keychain holds the secret.
-    await unlink(filePath).catch(() => {});
+    // Clean up any stale plaintext cookie entry while preserving stored decision API keys.
+    await updateFallbackFile(filePath, platform, (data) => {
+      if (!data.ariCookie) return false;
+      delete data.ariCookie;
+      return true;
+    }).catch(() => {});
     return { backend: "keychain" };
   } catch (err) {
     const reason = errorMessage(err);
-    await writeFallbackFile(filePath, cookie, platform);
+    await updateFallbackFile(filePath, platform, (data) => {
+      data.ariCookie = cookie;
+      return true;
+    });
     return {
       backend: "file",
       filePath,
@@ -275,17 +354,166 @@ export async function deleteAriCookie(
   }
 
   try {
-    await unlink(filePath);
-    deletedFromFile = true;
+    deletedFromFile = await updateFallbackFile(filePath, platform, (data) => {
+      if (!data.ariCookie) return false;
+      delete data.ariCookie;
+      return true;
+    });
   } catch (err) {
-    if (!isErrnoCode(err, "ENOENT")) {
-      warnings.push(`Could not remove credentials file at ${filePath}: ${errorMessage(err)}`);
-    }
+    warnings.push(`Could not update credentials file at ${filePath}: ${errorMessage(err)}`);
   }
 
   const envStillSet = Boolean(env[CREDENTIAL_ENV_VAR] && env[CREDENTIAL_ENV_VAR].trim().length > 0);
   if (envStillSet) {
     warnings.push(`${CREDENTIAL_ENV_VAR} is still set in your environment and will continue to be used.`);
+  }
+
+  return {
+    deletedFromKeychain,
+    deletedFromFile,
+    envStillSet,
+    warnings,
+  };
+}
+
+export async function loadDecisionApiKey(
+  provider: DecisionProvider,
+  options: CredentialOptions = {},
+): Promise<LoadedCredential | null> {
+  const env = options.env ?? process.env;
+  const secretStore = options.secretStore ?? defaultSecretStore;
+  const platform = options.platform ?? process.platform;
+  const filePath = options.filePath ?? getCredentialsFilePath(undefined, { env, platform });
+
+  const genericEnv = env[DECISIONS_KEY_ENV_VAR];
+  if (genericEnv && genericEnv.trim().length > 0) {
+    return {
+      value: normalizeApiKey(genericEnv),
+      source: "env",
+      envVar: DECISIONS_KEY_ENV_VAR,
+    };
+  }
+
+  const provEnvVar = decisionKeyEnvVar(provider);
+  const provEnv = env[provEnvVar];
+  if (provEnv && provEnv.trim().length > 0) {
+    return {
+      value: normalizeApiKey(provEnv),
+      source: "env",
+      envVar: provEnvVar,
+    };
+  }
+
+  let keychainError: string | undefined;
+  try {
+    const stored = await secretStore.get({
+      service: SECRET_SERVICE,
+      name: decisionSecretAccount(provider),
+    });
+    if (stored && stored.trim().length > 0) {
+      return {
+        value: normalizeApiKey(stored),
+        source: "keychain",
+      };
+    }
+  } catch (err) {
+    keychainError = errorMessage(err);
+  }
+
+  const fileData = await readFallbackFileData(filePath, platform);
+  const fileKey = fileData?.data.decisionApiKeys?.[provider];
+  if (fileKey) {
+    return {
+      value: normalizeApiKey(fileKey),
+      source: "file",
+      filePath,
+      fileMode: fileData.mode,
+      keychainError,
+    };
+  }
+
+  return null;
+}
+
+export async function saveDecisionApiKey(
+  provider: DecisionProvider,
+  rawKey: string,
+  options: CredentialOptions = {},
+): Promise<SaveCredentialResult> {
+  const env = options.env ?? process.env;
+  const secretStore = options.secretStore ?? defaultSecretStore;
+  const platform = options.platform ?? process.platform;
+  const filePath = options.filePath ?? getCredentialsFilePath(undefined, { env, platform });
+  const key = normalizeApiKey(rawKey);
+
+  try {
+    await secretStore.set({
+      service: SECRET_SERVICE,
+      name: decisionSecretAccount(provider),
+      value: key,
+    });
+    await updateFallbackFile(filePath, platform, (data) => {
+      if (!data.decisionApiKeys?.[provider]) return false;
+      delete data.decisionApiKeys[provider];
+      return true;
+    }).catch(() => {});
+    return { backend: "keychain" };
+  } catch (err) {
+    const reason = errorMessage(err);
+    await updateFallbackFile(filePath, platform, (data) => {
+      data.decisionApiKeys = { ...data.decisionApiKeys, [provider]: key };
+      return true;
+    });
+    return {
+      backend: "file",
+      filePath,
+      warning: `OS secret store unavailable (${reason}); saved ${provider} API key to ${filePath} with mode 0600.`,
+    };
+  }
+}
+
+export async function deleteDecisionApiKey(
+  provider: DecisionProvider,
+  options: CredentialOptions = {},
+): Promise<DeleteCredentialResult> {
+  const env = options.env ?? process.env;
+  const secretStore = options.secretStore ?? defaultSecretStore;
+  const platform = options.platform ?? process.platform;
+  const filePath = options.filePath ?? getCredentialsFilePath(undefined, { env, platform });
+
+  const warnings: string[] = [];
+  let deletedFromKeychain = false;
+  let deletedFromFile = false;
+
+  try {
+    deletedFromKeychain = await secretStore.delete({
+      service: SECRET_SERVICE,
+      name: decisionSecretAccount(provider),
+    });
+  } catch (err) {
+    warnings.push(`Could not clear OS secret store: ${errorMessage(err)}`);
+  }
+
+  try {
+    deletedFromFile = await updateFallbackFile(filePath, platform, (data) => {
+      if (!data.decisionApiKeys?.[provider]) return false;
+      delete data.decisionApiKeys[provider];
+      return true;
+    });
+  } catch (err) {
+    warnings.push(`Could not update credentials file at ${filePath}: ${errorMessage(err)}`);
+  }
+
+  const provEnvVar = decisionKeyEnvVar(provider);
+  const genericSet = Boolean(env[DECISIONS_KEY_ENV_VAR]?.trim());
+  const provSet = Boolean(env[provEnvVar]?.trim());
+  const envStillSet = genericSet || provSet;
+
+  if (genericSet) {
+    warnings.push(`${DECISIONS_KEY_ENV_VAR} is still set in your environment and will continue to be used.`);
+  }
+  if (provSet) {
+    warnings.push(`${provEnvVar} is still set in your environment and will continue to be used.`);
   }
 
   return {

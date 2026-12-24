@@ -155,6 +155,50 @@ export function registerDoctorCommand(
         }
       }
 
+      // 5. Decision provider (optional; warns when unconfigured)
+      try {
+        const resolution = await ctx.getDecisionClient();
+        if (!resolution.config) {
+          checks.push({
+            name: "decisions",
+            status: "warn",
+            detail: "not configured (run `ash decisions login` to enable Jev/Gemini checks)",
+          });
+        } else if (!resolution.credential) {
+          checks.push({
+            name: "decisions",
+            status: "warn",
+            detail: `provider "${resolution.config.provider}" configured, but API key is missing`,
+          });
+        } else if (resolution.credential.source === "file") {
+          const modeInfo =
+            resolution.credential.fileMode !== undefined
+              ? ` (mode ${formatMode(resolution.credential.fileMode)})`
+              : "";
+          checks.push({
+            name: "decisions",
+            status: "warn",
+            detail: `${resolution.config.provider}/${resolution.config.model} using plaintext fallback file ${resolution.credential.filePath}${modeInfo}`,
+          });
+        } else {
+          const keySrc =
+            resolution.credential.source === "env"
+              ? `env ${resolution.credential.envVar}`
+              : "OS secret store (Bun.secrets)";
+          checks.push({
+            name: "decisions",
+            status: "ok",
+            detail: `${resolution.config.provider}/${resolution.config.model} (${resolution.config.endpoint}, key from ${keySrc})`,
+          });
+        }
+      } catch (err) {
+        checks.push({
+          name: "decisions",
+          status: "warn",
+          detail: err instanceof Error ? err.message : String(err),
+        });
+      }
+
       const hasFailure = checks.some((check) => check.status === "fail");
       const report: DoctorReport = {
         ok: !hasFailure,
