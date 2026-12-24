@@ -9,9 +9,11 @@ export const CREDENTIAL_ENV_VAR = "ARI_COOKIE";
 export const DECISIONS_KEY_ENV_VAR = "ASH_DECISIONS_API_KEY";
 export const JEV_KEY_ENV_VAR = "TYPESAFE_API_KEY";
 export const GEMINI_KEY_ENV_VAR = "GEMINI_API_KEY";
+export const COORDINATOR_TOKEN_ENV_VAR = "ASH_COORDINATOR_TOKEN";
 
 export const SECRET_SERVICE = "ash";
 export const SECRET_ACCOUNT = "ari-cookie";
+export const COORDINATOR_TOKEN_SECRET_ACCOUNT = "coordinator-token";
 
 export function decisionKeyEnvVar(provider: DecisionProvider): string {
   return provider === "jev" ? JEV_KEY_ENV_VAR : GEMINI_KEY_ENV_VAR;
@@ -23,6 +25,7 @@ export function decisionSecretAccount(provider: DecisionProvider): string {
 
 const credentialsFileSchema = z.object({
   ariCookie: z.string().min(1).optional(),
+  coordinatorToken: z.string().min(1).optional(),
   decisionApiKeys: z
     .object({
       jev: z.string().min(1).optional(),
@@ -181,7 +184,12 @@ async function readFallbackFileData(
 }
 
 function isFileDataEmpty(data: CredentialsFileData): boolean {
-  return !data.ariCookie && !data.decisionApiKeys?.jev && !data.decisionApiKeys?.gemini;
+  return (
+    !data.ariCookie &&
+    !data.coordinatorToken &&
+    !data.decisionApiKeys?.jev &&
+    !data.decisionApiKeys?.gemini
+  );
 }
 
 async function writeFallbackFileData(
@@ -192,6 +200,9 @@ async function writeFallbackFileData(
   const cleaned: CredentialsFileData = {};
   if (data.ariCookie) {
     cleaned.ariCookie = data.ariCookie;
+  }
+  if (data.coordinatorToken) {
+    cleaned.coordinatorToken = data.coordinatorToken;
   }
   const decisionApiKeys: { jev?: string; gemini?: string } = {};
   if (data.decisionApiKeys?.jev) decisionApiKeys.jev = data.decisionApiKeys.jev;
@@ -514,6 +525,136 @@ export async function deleteDecisionApiKey(
   }
   if (provSet) {
     warnings.push(`${provEnvVar} is still set in your environment and will continue to be used.`);
+  }
+
+  return {
+    deletedFromKeychain,
+    deletedFromFile,
+    envStillSet,
+    warnings,
+  };
+}
+
+export async function loadCoordinatorToken(
+  options: CredentialOptions = {},
+): Promise<LoadedCredential | null> {
+  const env = options.env ?? process.env;
+  const secretStore = options.secretStore ?? defaultSecretStore;
+  const platform = options.platform ?? process.platform;
+  const filePath = options.filePath ?? getCredentialsFilePath(undefined, { env, platform });
+
+  const envToken = env[COORDINATOR_TOKEN_ENV_VAR];
+  if (envToken && envToken.trim().length > 0) {
+    return {
+      value: envToken.trim(),
+      source: "env",
+      envVar: COORDINATOR_TOKEN_ENV_VAR,
+    };
+  }
+
+  let keychainError: string | undefined;
+  try {
+    const stored = await secretStore.get({
+      service: SECRET_SERVICE,
+      name: COORDINATOR_TOKEN_SECRET_ACCOUNT,
+    });
+    if (stored && stored.trim().length > 0) {
+      return { value: stored.trim(), source: "keychain" };
+    }
+  } catch (err) {
+    keychainError = errorMessage(err);
+  }
+
+  const fileData = await readFallbackFileData(filePath, platform);
+  const fileToken = fileData?.data.coordinatorToken;
+  if (fileToken) {
+    return {
+      value: fileToken.trim(),
+      source: "file",
+      filePath,
+      fileMode: fileData.mode,
+      keychainError,
+    };
+  }
+
+  return null;
+}
+
+export async function saveCoordinatorToken(
+  rawToken: string,
+  options: CredentialOptions = {},
+): Promise<SaveCredentialResult> {
+  const env = options.env ?? process.env;
+  const secretStore = options.secretStore ?? defaultSecretStore;
+  const platform = options.platform ?? process.platform;
+  const filePath = options.filePath ?? getCredentialsFilePath(undefined, { env, platform });
+  const token = rawToken.trim();
+  if (!token) {
+    throw new CredentialError("Coordinator token cannot be empty.");
+  }
+
+  try {
+    await secretStore.set({
+      service: SECRET_SERVICE,
+      name: COORDINATOR_TOKEN_SECRET_ACCOUNT,
+      value: token,
+    });
+    await updateFallbackFile(filePath, platform, (data) => {
+      if (!data.coordinatorToken) return false;
+      delete data.coordinatorToken;
+      return true;
+    }).catch(() => {});
+    return { backend: "keychain" };
+  } catch (err) {
+    const reason = errorMessage(err);
+    await updateFallbackFile(filePath, platform, (data) => {
+      data.coordinatorToken = token;
+      return true;
+    });
+    return {
+      backend: "file",
+      filePath,
+      warning: `OS secret store unavailable (${reason}); saved coordinator token to ${filePath} with mode 0600.`,
+    };
+  }
+}
+
+export async function deleteCoordinatorToken(
+  options: CredentialOptions = {},
+): Promise<DeleteCredentialResult> {
+  const env = options.env ?? process.env;
+  const secretStore = options.secretStore ?? defaultSecretStore;
+  const platform = options.platform ?? process.platform;
+  const filePath = options.filePath ?? getCredentialsFilePath(undefined, { env, platform });
+
+  const warnings: string[] = [];
+  let deletedFromKeychain = false;
+  let deletedFromFile = false;
+
+  try {
+    deletedFromKeychain = await secretStore.delete({
+      service: SECRET_SERVICE,
+      name: COORDINATOR_TOKEN_SECRET_ACCOUNT,
+    });
+  } catch (err) {
+    warnings.push(`Could not clear OS secret store: ${errorMessage(err)}`);
+  }
+
+  try {
+    deletedFromFile = await updateFallbackFile(filePath, platform, (data) => {
+      if (!data.coordinatorToken) return false;
+      delete data.coordinatorToken;
+      return true;
+    });
+  } catch (err) {
+    warnings.push(`Could not update credentials file at ${filePath}: ${errorMessage(err)}`);
+  }
+
+  const envStillSet = Boolean(env[COORDINATOR_TOKEN_ENV_VAR]?.trim());
+  if (envStillSet) {
+    warnings.push(
+      `${COORDINATOR_TOKEN_ENV_VAR} is still set in your environment and will continue to be used.`,
+    );
   }
 
   return {

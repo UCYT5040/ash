@@ -22,7 +22,9 @@
 		"db:push": "drizzle-kit push",
 		"db:generate": "drizzle-kit generate",
 		"db:migrate": "drizzle-kit migrate",
-		"db:studio": "drizzle-kit studio"
+		"db:studio": "drizzle-kit studio",
+		"token:create": "bun scripts/token.ts create",
+		"token:revoke": "bun scripts/token.ts revoke"
 	},
 	"dependencies": {
 		"@ash/shared": "workspace:*"

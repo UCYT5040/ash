@@ -92,12 +92,26 @@ export interface ResolvedAcpConfig {
   model: string;
 }
 
+export const coordinatorConfigSchema = z.object({
+  url: httpUrlSchema.optional(),
+  daemonId: z.string().min(1).optional(),
+  reviewerId: z.string().min(1).optional(),
+});
+export type CoordinatorConfig = z.infer<typeof coordinatorConfigSchema>;
+
+export interface ResolvedCoordinatorConfig {
+  url: string;
+  daemonId: string;
+  reviewerId: string;
+}
+
 export const configSchema = z.object({
   ariBaseUrl: httpUrlSchema.optional(),
   defaultProgram: z.string().min(1).optional(),
   decisions: decisionsConfigSchema.optional(),
   runner: runnerConfigSchema.optional(),
   acp: acpConfigSchema.optional(),
+  coordinator: coordinatorConfigSchema.optional(),
 });
 export type AshConfig = z.infer<typeof configSchema>;
 
@@ -260,4 +274,21 @@ export function resolveAcpConfig(config: AshConfig): ResolvedAcpConfig | null {
     return null;
   }
   return { provider, model };
+}
+
+export function resolveCoordinatorConfig(
+  config: AshConfig,
+  env: NodeJS.ProcessEnv = process.env,
+): ResolvedCoordinatorConfig | null {
+  const urlRaw = env.ASH_COORDINATOR_URL?.trim() || config.coordinator?.url?.trim();
+  const daemonId = config.coordinator?.daemonId?.trim();
+  const reviewerId = config.coordinator?.reviewerId?.trim();
+  if (!urlRaw || !daemonId || !reviewerId) {
+    return null;
+  }
+  return {
+    url: normalizeBaseUrl(urlRaw),
+    daemonId,
+    reviewerId,
+  };
 }

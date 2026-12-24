@@ -3,7 +3,11 @@
 	"contentMappers": [{ "package": "@sveltejs/ts-content-mapper" }],
 	"compilerOptions": {
 		"strict": true,
-		"types": ["$app/types", "node", "bun"]
+		"types": ["$app/types", "node", "bun"],
+		"paths": {
+			"#lib": ["./src/lib/index.ts"],
+			"#lib/*": ["./src/lib/*"]
+		}
 	},
 	"include": [
 		"src",

@@ -1,2 +1,135 @@
-// Database tables go here.
-export {};
+import { index, integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+
+// Per-reviewer bearer tokens (SHA-256 hash stored; plaintext shown only once at creation).
+export const reviewerTokens = sqliteTable(
+	'reviewer_tokens',
+	{
+		tokenId: text('token_id').primaryKey(),
+		reviewerId: text('reviewer_id').notNull(),
+		label: text('label'),
+		tokenHash: text('token_hash').notNull().unique(),
+		createdAt: text('created_at').notNull(),
+		lastUsedAt: text('last_used_at'),
+		revokedAt: text('revoked_at')
+	},
+	(table) => [index('idx_reviewer_tokens_reviewer').on(table.reviewerId)]
+);
+
+export const daemons = sqliteTable('daemons', {
+	daemonId: text('daemon_id').primaryKey(),
+	reviewerId: text('reviewer_id').notNull(),
+	version: text('version').notNull(),
+	platform: text('platform').notNull(),
+	sandboxMode: text('sandbox_mode').notNull(),
+	programsJson: text('programs_json').notNull(),
+	registeredAt: text('registered_at').notNull(),
+	lastSeenAt: text('last_seen_at').notNull()
+});
+
+// Prevents two daemons from triaging/auditing the same project concurrently.
+export const daemonLeases = sqliteTable(
+	'daemon_leases',
+	{
+		programSlug: text('program_slug').notNull(),
+		projectId: text('project_id').notNull(),
+		daemonId: text('daemon_id').notNull(),
+		reviewerId: text('reviewer_id').notNull(),
+		status: text('status').notNull(),
+		acquiredAt: text('acquired_at').notNull(),
+		heartbeatAt: text('heartbeat_at').notNull(),
+		expiresAt: text('expires_at').notNull(),
+		transferredFromDaemonId: text('transferred_from_daemon_id'),
+		transferredFromReviewerId: text('transferred_from_reviewer_id'),
+		reason: text('reason')
+	},
+	(table) => [primaryKey({ columns: [table.programSlug, table.projectId] })]
+);
+
+// Decoupled layer tracking which reviewer actively has a project open in the dashboard.
+export const reviewerClaims = sqliteTable(
+	'reviewer_claims',
+	{
+		programSlug: text('program_slug').notNull(),
+		projectId: text('project_id').notNull(),
+		reviewerId: text('reviewer_id').notNull(),
+		claimedAt: text('claimed_at').notNull(),
+		expiresAt: text('expires_at'),
+		ariSynced: integer('ari_synced', { mode: 'boolean' }).notNull().default(false),
+		note: text('note')
+	},
+	(table) => [primaryKey({ columns: [table.programSlug, table.projectId] })]
+);
+
+export const audits = sqliteTable(
+	'audits',
+	{
+		fingerprint: text('fingerprint').primaryKey(),
+		programSlug: text('program_slug').notNull(),
+		projectId: text('project_id').notNull(),
+		commitSha: text('commit_sha').notNull(),
+		isPartial: integer('is_partial', { mode: 'boolean' }).notNull().default(false),
+		auditedAt: text('audited_at').notNull(),
+		auditedBy: text('audited_by').notNull(),
+		bundleJson: text('bundle_json').notNull()
+	},
+	(table) => [
+		index('idx_audits_project').on(table.programSlug, table.projectId, table.auditedAt)
+	]
+);
+
+export const acpSessions = sqliteTable(
+	'acp_sessions',
+	{
+		sessionId: text('session_id').primaryKey(),
+		acpSessionId: text('acp_session_id'),
+		programSlug: text('program_slug').notNull(),
+		projectId: text('project_id').notNull(),
+		ownerReviewerId: text('owner_reviewer_id').notNull(),
+		ownerDaemonId: text('owner_daemon_id').notNull(),
+		handedOffFromSessionId: text('handed_off_from_session_id'),
+		status: text('status').notNull(),
+		lastCommitSha: text('last_commit_sha'),
+		createdAt: text('created_at').notNull(),
+		updatedAt: text('updated_at').notNull()
+	},
+	(table) => [
+		index('idx_acp_sessions_project').on(table.programSlug, table.projectId, table.updatedAt)
+	]
+);
+
+export const acpTranscripts = sqliteTable(
+	'acp_transcripts',
+	{
+		sessionId: text('session_id').notNull(),
+		seq: integer('seq').notNull(),
+		at: text('at').notNull(),
+		kind: text('kind').notNull(),
+		content: text('content').notNull(),
+		metadataJson: text('metadata_json')
+	},
+	(table) => [primaryKey({ columns: [table.sessionId, table.seq] })]
+);
+
+export const recommendations = sqliteTable(
+	'recommendations',
+	{
+		recommendationId: text('recommendation_id').primaryKey(),
+		programSlug: text('program_slug').notNull(),
+		projectId: text('project_id').notNull(),
+		commitSha: text('commit_sha').notNull(),
+		sessionId: text('session_id').notNull(),
+		createdAt: text('created_at').notNull(),
+		payloadJson: text('payload_json').notNull()
+	},
+	(table) => [
+		index('idx_recommendations_project').on(table.programSlug, table.projectId, table.createdAt)
+	]
+);
+
+export const humanReviews = sqliteTable('human_reviews', {
+	recommendationId: text('recommendation_id').primaryKey(),
+	programSlug: text('program_slug').notNull(),
+	projectId: text('project_id').notNull(),
+	updatedAt: text('updated_at').notNull(),
+	payloadJson: text('payload_json').notNull()
+});

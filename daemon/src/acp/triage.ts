@@ -126,6 +126,7 @@ export interface RunTriageOptions {
   configPathOverride?: string;
   forceFresh?: boolean;
   timeoutMs?: number;
+  remoteHandoffTranscript?: TranscriptEntry[];
   acpStore: AcpStore;
   mcpScriptPath: string;
   onAssistantChunk?: (text: string) => void;
@@ -213,7 +214,10 @@ export async function runTriage(options: RunTriageOptions): Promise<TriageResult
     !options.forceFresh &&
     Boolean(priorSession?.acpSessionId) &&
     priorSession?.ownerReviewerId === options.ownerReviewerId;
-  const shouldHandoff = Boolean(priorSession && (!canTryResume || priorSession.ownerReviewerId !== options.ownerReviewerId));
+  const shouldHandoff = Boolean(
+    (priorSession && (!canTryResume || priorSession.ownerReviewerId !== options.ownerReviewerId)) ||
+      (options.remoteHandoffTranscript && options.remoteHandoffTranscript.length > 0),
+  );
 
   let sessionId = canTryResume ? priorSession!.sessionId : randomUUID();
   let handedOffFromSessionId: string | null = shouldHandoff ? priorSession!.sessionId : null;
@@ -221,6 +225,9 @@ export async function runTriage(options: RunTriageOptions): Promise<TriageResult
 
   if (priorSession) {
     handoffTranscript = options.acpStore.getTranscript(priorSession.sessionId);
+  }
+  if (handoffTranscript.length === 0 && options.remoteHandoffTranscript?.length) {
+    handoffTranscript = options.remoteHandoffTranscript;
   }
 
   const session: AcpSession = {

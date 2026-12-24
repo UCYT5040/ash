@@ -9,6 +9,7 @@ import {
   decisionKeyEnvVar,
   DECISIONS_KEY_ENV_VAR,
   loadAriCookie,
+  loadCoordinatorToken,
   loadDecisionApiKey,
   type LoadedCredential,
 } from "../config/credentials";
@@ -16,10 +17,13 @@ import { getConfigPath } from "../config/paths";
 import {
   readConfig,
   resolveBaseUrl,
+  resolveCoordinatorConfig,
   resolveDecisionsConfig,
   type AshConfig,
+  type ResolvedCoordinatorConfig,
   type ResolvedDecisionsConfig,
 } from "../config/store";
+import { CoordinatorClient } from "../coordinator/client";
 import { createDecisionClient } from "../decisions/client";
 import type { DecisionClient } from "../decisions/types";
 import { OutputWriter } from "./output";
@@ -59,6 +63,13 @@ export interface DecisionClientResolution {
   credential?: LoadedCredential;
 }
 
+export interface CoordinatorClientResolution {
+  client: CoordinatorClient | null;
+  config?: ResolvedCoordinatorConfig;
+  credential?: LoadedCredential;
+  reason?: string;
+}
+
 export interface CliContext {
   readonly output: OutputWriter;
   readonly options: GlobalOptions;
@@ -68,6 +79,7 @@ export interface CliContext {
   loadCredential(): Promise<LoadedCredential | null>;
   getAriAdapter(): Promise<AriAdapter>;
   getDecisionClient(): Promise<DecisionClientResolution>;
+  getCoordinatorClient(): Promise<CoordinatorClientResolution>;
   openAuditStore(): AuditStore;
   openDemoStore(): DemoStore;
   openBrowserScriptStore(): BrowserScriptStore;
@@ -158,6 +170,30 @@ export function createCliContext(options: GlobalOptions, userAgent?: string): Cl
     return decisionPromise;
   };
 
+  const getCoordinatorClient = async (): Promise<CoordinatorClientResolution> => {
+    const config = await loadConfig();
+    const resolved = resolveCoordinatorConfig(config);
+    if (!resolved) {
+      return {
+        client: null,
+        reason: "Coordinator is not configured (run `ash coordinator login`).",
+      };
+    }
+    const credential = await loadCoordinatorToken();
+    if (!credential) {
+      return {
+        client: null,
+        config: resolved,
+        reason: "Coordinator token is not set (run `ash coordinator login` or set ASH_COORDINATOR_TOKEN).",
+      };
+    }
+    return {
+      client: new CoordinatorClient({ baseUrl: resolved.url, token: credential.value }),
+      config: resolved,
+      credential,
+    };
+  };
+
   return {
     output,
     options,
@@ -167,6 +203,7 @@ export function createCliContext(options: GlobalOptions, userAgent?: string): Cl
     loadCredential,
     getAriAdapter,
     getDecisionClient,
+    getCoordinatorClient,
     openAuditStore: () => createSqliteAuditStore(),
     openDemoStore: () => createSqliteDemoStore(),
     openBrowserScriptStore: () => createSqliteBrowserScriptStore(),

@@ -2,6 +2,7 @@ import os from "node:os";
 import readline from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import type { Command } from "commander";
+import type { AcpSession, TranscriptEntry } from "@ash/shared";
 import { runTriage, type TriageResult } from "../../acp/triage";
 import { parseProjectTarget } from "../../ari/adapter";
 import { computeAuditFingerprint } from "../../audit/fingerprint";
@@ -27,6 +28,7 @@ import {
 import type { DecisionClient } from "../../decisions/types";
 import { detectDemoRecipe } from "../../runner/detect-recipe";
 import { resolveBottlesRunner, resolveCommandRunner } from "../../runner/resolve";
+import { LeaseConflictError, type CoordinatorClient } from "../../coordinator/client";
 import { UsageError, type CliContext } from "../context";
 import { formatTable, truncate } from "../output";
 
@@ -42,6 +44,8 @@ interface TriageCommandOptions {
   fresh?: boolean;
   timeout?: string;
   withSubresources?: boolean;
+  takeover?: boolean;
+  offline?: boolean;
 }
 
 function parseProvider(raw: string | undefined): AcpProvider | undefined {
@@ -172,6 +176,8 @@ export function registerTriageCommand(
     .option("--fresh", "start a fresh ACP session instead of resuming prior session")
     .option("--timeout <ms>", "per-turn ACP prompt timeout in milliseconds (default: 300000)")
     .option("--with-subresources", "fetch timeline, makers, and README before running static checks")
+    .option("--takeover", "force-transfer an active coordinator lease and pull prior transcript")
+    .option("--offline", "skip coordinator lease acquisition and sync even if configured")
     .action(async (targetInput: string, opts: TriageCommandOptions) => {
       const ctx = getContext();
       const [config, baseUrl, adapter] = await Promise.all([
@@ -274,6 +280,99 @@ export function registerTriageCommand(
       const canUseCache = !opts.repo;
       const shouldReadCache = canUseCache && opts.cache !== false;
 
+      // Optional coordinator integration (skipped if unconfigured or --offline).
+      let coordClient: CoordinatorClient | null = null;
+      let coordDaemonId = `daemon-${os.hostname()}`;
+      let coordReviewerId =
+        currentUser?.email || currentUser?.id || os.userInfo().username || "local-reviewer";
+      let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+      let leaseActive = false;
+      let releaseStatus: "completed" | "released" = "released";
+      let remoteHandoffTranscript: TranscriptEntry[] | undefined;
+
+      if (!opts.offline) {
+        const coordRes = await ctx.getCoordinatorClient();
+        if (coordRes.client && coordRes.config) {
+          coordClient = coordRes.client;
+          coordDaemonId = coordRes.config.daemonId;
+          coordReviewerId = coordRes.config.reviewerId;
+
+          const reg = await coordClient.register({
+            daemonId: coordDaemonId,
+            reviewerId: coordReviewerId,
+            version: "0.1.0",
+            platform: process.platform,
+            sandboxMode: sandboxBackend && sandboxBackend !== "host" ? "container" : "host",
+            programs: [target.program],
+          });
+
+          try {
+            const lease = await coordClient.acquireLease({
+              daemonId: coordDaemonId,
+              reviewerId: coordReviewerId,
+              programSlug: target.program,
+              projectId: project.ship.id,
+              ttlMs: reg.leaseTtlMs,
+            });
+            leaseActive = true;
+            ctx.output.info(`Acquired coordinator lease until ${lease.expiresAt}.`);
+          } catch (err) {
+            if (err instanceof LeaseConflictError && opts.takeover) {
+              ctx.output.warn(
+                `Taking over lease from ${err.lease.reviewerId} (${err.lease.daemonId})...`,
+              );
+              const transferred = await coordClient.transferLease(
+                target.program,
+                project.ship.id,
+                {
+                  targetDaemonId: coordDaemonId,
+                  targetReviewerId: coordReviewerId,
+                  force: true,
+                  reason: "CLI --takeover",
+                },
+              );
+              leaseActive = true;
+              ctx.output.info(`Lease transferred until ${transferred.expiresAt}.`);
+
+              try {
+                const snap = (await coordClient.getProjectSnapshot(
+                  target.program,
+                  project.ship.id,
+                )) as { latestSession?: AcpSession | null };
+                if (snap.latestSession?.sessionId) {
+                  remoteHandoffTranscript = await coordClient.getTranscript(
+                    snap.latestSession.sessionId,
+                  );
+                  if (remoteHandoffTranscript.length > 0) {
+                    ctx.output.info(
+                      `Loaded ${remoteHandoffTranscript.length} prior transcript entries from coordinator.`,
+                    );
+                  }
+                }
+              } catch (snapErr) {
+                ctx.output.warn(
+                  `Could not fetch prior transcript from coordinator: ${snapErr instanceof Error ? snapErr.message : String(snapErr)}`,
+                );
+              }
+            } else {
+              throw err;
+            }
+          }
+
+          heartbeatTimer = setInterval(() => {
+            void coordClient
+              ?.heartbeatLease(
+                target.program,
+                project.ship.id,
+                coordDaemonId,
+                "running",
+                reg.leaseTtlMs,
+              )
+              .catch(() => {});
+          }, reg.heartbeatIntervalMs);
+        }
+      }
+
       let auditStore: AuditStore | null = null;
       const acpStore = ctx.openAcpStore();
       try {
@@ -339,10 +438,24 @@ export function registerTriageCommand(
           }
         }
 
+        if (coordClient && fingerprint) {
+          try {
+            await coordClient.uploadAudit({
+              fingerprint,
+              isPartial: false,
+              bundle,
+            });
+            auditStore.markSynced(fingerprint);
+          } catch (syncErr) {
+            ctx.output.warn(
+              `Could not sync audit to coordinator: ${syncErr instanceof Error ? syncErr.message : String(syncErr)}`,
+            );
+          }
+        }
+
         const mcpScriptPath = fileURLToPath(new URL("../../index.ts", import.meta.url));
-        const ownerReviewerId =
-          currentUser?.email || currentUser?.id || os.userInfo().username || "local-reviewer";
-        const ownerDaemonId = `daemon-${os.hostname()}`;
+        const ownerReviewerId = coordReviewerId;
+        const ownerDaemonId = coordDaemonId;
 
         const result = await runTriage({
           provider,
@@ -357,14 +470,39 @@ export function registerTriageCommand(
           sandboxBackend,
           bottleName: effectiveBottle,
           configPathOverride: ctx.options.config,
-          forceFresh: Boolean(opts.fresh),
+          forceFresh: Boolean(opts.fresh || opts.takeover),
           timeoutMs: parseTimeoutMs(opts.timeout),
+          remoteHandoffTranscript,
           acpStore,
           mcpScriptPath,
           onStatus: (msg) => ctx.output.info(msg),
           onToolUpdate: (summary) => ctx.output.info(`[acp] ${summary}`),
           confirmUnsandboxed: promptAllowUnsandboxed,
         });
+
+        if (coordClient) {
+          try {
+            const entries = acpStore.getTranscript(result.session.sessionId);
+            if (entries.length > 0) {
+              await coordClient.appendTranscript({
+                sessionId: result.session.sessionId,
+                entries,
+              });
+            }
+            if (result.recommendation) {
+              await coordClient.uploadRecommendation({
+                recommendation: result.recommendation,
+                session: result.session,
+              });
+            }
+          } catch (syncErr) {
+            ctx.output.warn(
+              `Could not sync triage result to coordinator: ${syncErr instanceof Error ? syncErr.message : String(syncErr)}`,
+            );
+          }
+        }
+
+        releaseStatus = "completed";
 
         if (result.missingAcpChecks.length > 0) {
           ctx.output.warn(
@@ -374,6 +512,12 @@ export function registerTriageCommand(
 
         ctx.output.data(result, formatTriageHuman);
       } finally {
+        if (heartbeatTimer) clearInterval(heartbeatTimer);
+        if (coordClient && leaseActive) {
+          await coordClient
+            .releaseLease(target.program, project.ship.id, coordDaemonId, releaseStatus)
+            .catch(() => {});
+        }
         auditStore?.close();
         acpStore.close();
       }
