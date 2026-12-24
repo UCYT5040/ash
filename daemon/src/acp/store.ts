@@ -3,11 +3,15 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import {
   AcpSessionSchema,
+  CheckResultSchema,
   HumanReviewSchema,
   RecommendationSchema,
   TranscriptEntrySchema,
   type AcpSession,
   type AcpSessionStatus,
+  type CheckEvidence,
+  type CheckSeverity,
+  type CheckStatus,
   type DemoRecipe,
   type HumanReview,
   type Recommendation,
@@ -62,6 +66,26 @@ interface RecipeRow {
   project_id: string;
   recipe_json: string;
   updated_at: string;
+}
+
+interface AcpCheckResultRow {
+  session_id: string;
+  check_id: string;
+  status: string;
+  severity: string;
+  summary: string;
+  evidence_json: string | null;
+  updated_at: string;
+}
+
+export interface StoredAcpCheckResult {
+  sessionId: string;
+  checkId: string;
+  status: CheckStatus;
+  severity: CheckSeverity;
+  summary: string;
+  evidence?: CheckEvidence[];
+  updatedAt: string;
 }
 
 const SCHEMA_SQL = `
@@ -120,6 +144,17 @@ const SCHEMA_SQL = `
     updated_at TEXT NOT NULL,
     PRIMARY KEY (program_slug, project_id)
   );
+
+  CREATE TABLE IF NOT EXISTS acp_check_results (
+    session_id TEXT NOT NULL,
+    check_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    evidence_json TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (session_id, check_id)
+  );
 `;
 
 function rowToSession(row: AcpSessionRow): AcpSession {
@@ -172,6 +207,9 @@ export interface AcpStore {
 
   saveDemoRecipe(programSlug: string, projectId: string, recipe: DemoRecipe): void;
   getDemoRecipe(programSlug: string, projectId: string): DemoRecipe | null;
+
+  saveAcpCheckResult(result: StoredAcpCheckResult): void;
+  getAcpCheckResults(sessionId: string): StoredAcpCheckResult[];
 
   close(): void;
 }
@@ -405,6 +443,60 @@ export class SqliteAcpStore implements AcpStore {
       )
       .get(programSlug, projectId);
     return row ? (JSON.parse(row.recipe_json) as DemoRecipe) : null;
+  }
+
+  saveAcpCheckResult(result: StoredAcpCheckResult): void {
+    // Validate status/severity/evidence against CheckResultSchema.
+    const validated = CheckResultSchema.parse({
+      checkId: result.checkId,
+      title: result.checkId,
+      status: result.status,
+      severity: result.severity,
+      tier: "acp",
+      summary: result.summary,
+      ...(result.evidence ? { evidence: result.evidence } : {}),
+      durationMs: 0,
+    });
+    this.db
+      .query(
+        `INSERT INTO acp_check_results (
+           session_id, check_id, status, severity, summary, evidence_json, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(session_id, check_id) DO UPDATE SET
+           status = excluded.status,
+           severity = excluded.severity,
+           summary = excluded.summary,
+           evidence_json = excluded.evidence_json,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        result.sessionId,
+        validated.checkId,
+        validated.status,
+        validated.severity,
+        validated.summary,
+        validated.evidence ? JSON.stringify(validated.evidence) : null,
+        result.updatedAt,
+      );
+  }
+
+  getAcpCheckResults(sessionId: string): StoredAcpCheckResult[] {
+    return this.db
+      .query<AcpCheckResultRow, [string]>(
+        "SELECT * FROM acp_check_results WHERE session_id = ? ORDER BY check_id ASC",
+      )
+      .all(sessionId)
+      .map((row) => ({
+        sessionId: row.session_id,
+        checkId: row.check_id,
+        status: row.status as CheckStatus,
+        severity: row.severity as CheckSeverity,
+        summary: row.summary,
+        ...(row.evidence_json
+          ? { evidence: JSON.parse(row.evidence_json) as CheckEvidence[] }
+          : {}),
+        updatedAt: row.updated_at,
+      }));
   }
 
   close(): void {

@@ -90,6 +90,15 @@ describe("acp/store", () => {
       launchMode: "terminal",
       startCmd: "./my-app --help",
     });
+
+    store1.saveAcpCheckResult({
+      sessionId: "sess_1",
+      checkId: "paid-work",
+      status: "pass",
+      severity: "blocker",
+      summary: "No commercial or client indicators found.",
+      updatedAt: LATER,
+    });
     store1.close();
 
     // Reopen from disk to verify persistence.
@@ -108,6 +117,16 @@ describe("acp/store", () => {
     expect(store2.getLatestRecommendation("prog_1", "sub_1")?.decision).toBe("approved");
     expect(store2.getHumanReview("rec_1")?.status).toBe("accepted");
     expect(store2.getDemoRecipe("prog_1", "sub_1")?.startCmd).toBe("./my-app --help");
+    expect(store2.getAcpCheckResults("sess_1")).toEqual([
+      {
+        sessionId: "sess_1",
+        checkId: "paid-work",
+        status: "pass",
+        severity: "blocker",
+        summary: "No commercial or client indicators found.",
+        updatedAt: LATER,
+      },
+    ]);
     store2.close();
   });
 });

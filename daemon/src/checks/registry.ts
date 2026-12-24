@@ -1,7 +1,11 @@
 import type { CheckTier } from "@ash/shared";
+import { acpChecks } from "./acp/specs";
+import { ariFlagsCheck } from "./static/ari-flags";
+import { commitFrequencyCheck } from "./static/commit-frequency";
 import { committedExecutablesCheck } from "./static/committed-executables";
 import { demoHostCheck } from "./static/demo-host";
 import { newCommitsCheck } from "./static/new-commits";
+import { nonCodeFileHoursCheck } from "./static/non-code-file-hours";
 import { otherContributorsCheck } from "./static/other-contributors";
 import { readmeAiCheck } from "./static/readme-ai";
 import { readmeAuthorCheck } from "./static/readme-author";
@@ -18,7 +22,10 @@ export const staticChecks: readonly CheckDefinition[] = [
   repoUrlCheck,
   sourceCodeCheck,
   demoHostCheck,
+  ariFlagsCheck,
   newCommitsCheck,
+  commitFrequencyCheck,
+  nonCodeFileHoursCheck,
   readmeExistsCheck,
   readmeLengthCheck,
   readmeAiCheck,
@@ -30,7 +37,7 @@ export const staticChecks: readonly CheckDefinition[] = [
   screenshotShowsProgramCheck,
 ];
 
-export const allChecks: readonly CheckDefinition[] = [...staticChecks];
+export const allChecks: readonly CheckDefinition[] = [...staticChecks, ...acpChecks];
 
 export class CheckSelectionError extends Error {
   readonly code = "USAGE_ERROR";

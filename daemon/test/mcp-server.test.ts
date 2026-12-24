@@ -99,6 +99,7 @@ describe("acp/mcp-server", () => {
         "get_submission_context",
         "list_repo_files",
         "read_repo_file",
+        "record_acp_check",
         "run_command",
         "save_browser_script",
         "set_demo_recipe",
@@ -107,8 +108,9 @@ describe("acp/mcp-server", () => {
 
       const ctxRes = parseToolText(
         await client.callTool({ name: "get_submission_context", arguments: {} }),
-      ) as { demoRecipeGuidance: string };
+      ) as { demoRecipeGuidance: string; acpChecks: Array<{ id: string }> };
       expect(ctxRes.demoRecipeGuidance).toContain("Do NOT spend extra steps");
+      expect(ctxRes.acpChecks.some((c) => c.id === "ai-slop")).toBe(true);
 
       const filesRes = parseToolText(
         await client.callTool({ name: "list_repo_files", arguments: {} }),
@@ -146,6 +148,16 @@ describe("acp/mcp-server", () => {
       });
       expect(browserScriptStore.list("prog_1", "sub_1")).toHaveLength(1);
 
+      await client.callTool({
+        name: "record_acp_check",
+        arguments: {
+          checkId: "paid-work",
+          status: "pass",
+          summary: "Personal hobby project.",
+        },
+      });
+      expect(acpStore.getAcpCheckResults("sess_1")[0]?.checkId).toBe("paid-work");
+
       const recRes = parseToolText(
         await client.callTool({
           name: "submit_recommendation",
@@ -157,8 +169,10 @@ describe("acp/mcp-server", () => {
             flagDispositions: [],
           },
         }),
-      ) as { ok: boolean; recommendationId: string };
+      ) as { ok: boolean; recommendationId: string; missingAcpChecks?: string[] };
       expect(recRes.ok).toBe(true);
+      expect(recRes.missingAcpChecks).toContain("ai-slop");
+      expect(recRes.missingAcpChecks).not.toContain("paid-work");
       expect(acpStore.getLatestRecommendation("prog_1", "sub_1")?.recommendationId).toBe(
         recRes.recommendationId,
       );

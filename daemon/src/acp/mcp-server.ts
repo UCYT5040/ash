@@ -3,6 +3,9 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import {
+  CheckEvidenceSchema,
+  checkSeveritySchema,
+  checkStatusSchema,
   demoExpectationSchema,
   demoLaunchModeSchema,
   DemoRecipeSchema,
@@ -14,6 +17,7 @@ import {
   type DemoRecipe,
 } from "@ash/shared";
 import type { AuditStore } from "../audit/types";
+import { ACP_CHECK_SPECS, getAcpCheckSpec } from "../checks/acp/specs";
 import type { RepoHandle } from "../checks/types";
 import type { BrowserScriptStore } from "../runner/browser-scripts";
 import { formatDemoRecipeForAcp } from "../runner/detect-recipe";
@@ -99,6 +103,14 @@ export function createAshMcpServer(deps: AshMcpServerDeps): McpServer {
           matchUrl: s.matchUrl ?? null,
         }));
 
+      const recordedAcpChecks = new Map(
+        deps.acpStore.getAcpCheckResults(deps.sessionId).map((r) => [r.checkId, r]),
+      );
+      const acpChecks = ACP_CHECK_SPECS.map((spec) => ({
+        ...spec,
+        result: recordedAcpChecks.get(spec.id) ?? null,
+      }));
+
       const payload = {
         programSlug: deps.programSlug,
         projectId: deps.projectId,
@@ -111,6 +123,8 @@ export function createAshMcpServer(deps: AshMcpServerDeps): McpServer {
               warnings: deps.project.warnings,
               makers: deps.project.makers,
               collaborators: deps.project.collaborators,
+              pastProjects: deps.project.pastProjects.slice(0, 25),
+              fileHours: deps.project.fileHours ? deps.project.fileHours.slice(0, 40) : null,
               checklist: deps.project.checklist,
               customFields: deps.project.customFields,
               rules: deps.project.rules,
@@ -120,6 +134,7 @@ export function createAshMcpServer(deps: AshMcpServerDeps): McpServer {
                 clips: deps.project.evidence.clips.length,
                 devlogs: deps.project.evidence.devlogs.length,
               },
+              commitsSample: deps.project.evidence.commits.slice(0, 40),
               pastReviews: deps.project.pastReviews.slice(0, 5),
             }
           : null,
@@ -131,6 +146,7 @@ export function createAshMcpServer(deps: AshMcpServerDeps): McpServer {
               checks: latestAudit.bundle.checks,
             }
           : null,
+        acpChecks,
         demoRecipe: activeRecipe,
         demoRecipeGuidance: formatDemoRecipeForAcp(activeRecipe),
         browserScripts: scripts,
@@ -308,8 +324,41 @@ export function createAshMcpServer(deps: AshMcpServerDeps): McpServer {
   );
 
   server.tool(
+    "record_acp_check",
+    "Record the outcome of one ACP check (from get_submission_context.acpChecks). Fulfill all ACP checks before calling submit_recommendation.",
+    {
+      checkId: z.string().min(1),
+      status: checkStatusSchema,
+      severity: checkSeveritySchema.optional(),
+      summary: z.string().min(1),
+      evidence: z.array(CheckEvidenceSchema).optional(),
+    },
+    async ({ checkId, status, severity, summary, evidence }) => {
+      const spec = getAcpCheckSpec(checkId);
+      if (!spec) {
+        return errorResult(
+          `Unknown ACP check id "${checkId}". Valid IDs: ${ACP_CHECK_SPECS.map((s) => s.id).join(", ")}`,
+        );
+      }
+
+      const stored = {
+        sessionId: deps.sessionId,
+        checkId: spec.id,
+        status,
+        severity: severity ?? spec.severity,
+        summary,
+        ...(evidence ? { evidence } : {}),
+        updatedAt: new Date().toISOString(),
+      };
+      deps.acpStore.saveAcpCheckResult(stored);
+      recordTool("record_acp_check", `${spec.id}=${status}`, summary.slice(0, 120));
+      return textResult({ ok: true, result: stored });
+    },
+  );
+
+  server.tool(
     "submit_recommendation",
-    "Submit the final immutable triage Recommendation (approval justification, changes requested, or rejection note + flag dispositions).",
+    "Submit the final immutable triage Recommendation (approval justification, changes requested, or rejection note + flag dispositions). Fulfill all ACP checks via record_acp_check first.",
     {
       decision: recommendationDecisionSchema,
       confidence: z.number().min(0).max(1).optional(),
@@ -335,14 +384,29 @@ export function createAshMcpServer(deps: AshMcpServerDeps): McpServer {
         ...args,
       });
 
+      const recordedIds = new Set(
+        deps.acpStore.getAcpCheckResults(deps.sessionId).map((r) => r.checkId),
+      );
+      const missingAcpChecks = ACP_CHECK_SPECS.map((s) => s.id).filter(
+        (id) => !recordedIds.has(id),
+      );
+
       deps.acpStore.saveRecommendation(recommendation);
       deps.acpStore.appendTranscript(
         deps.sessionId,
         "decision",
         `[${recommendation.decision}] ${recommendation.summary}`,
-        { recommendationId: recommendation.recommendationId },
+        {
+          recommendationId: recommendation.recommendationId,
+          ...(missingAcpChecks.length > 0 ? { missingAcpChecks } : {}),
+        },
       );
-      return textResult({ ok: true, recommendationId: recommendation.recommendationId, recommendation });
+      return textResult({
+        ok: true,
+        recommendationId: recommendation.recommendationId,
+        recommendation,
+        ...(missingAcpChecks.length > 0 ? { missingAcpChecks } : {}),
+      });
     },
   );
 
