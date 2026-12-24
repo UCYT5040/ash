@@ -23,7 +23,8 @@
   ],
   "workspaces": [
     "daemon",
-    "shared"
+    "shared",
+    "web"
   ],
   "scripts": {
     "daemon:dev": "bun --watch daemon/src/index.ts",
