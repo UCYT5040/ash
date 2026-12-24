@@ -1,3 +1,4 @@
+import { createSqliteAcpStore, type AcpStore } from "../acp/store";
 import { AriAdapter } from "../ari/adapter";
 import { createSqliteAuditStore } from "../audit/sqlite-store";
 import type { AuditStore } from "../audit/types";
@@ -70,6 +71,7 @@ export interface CliContext {
   openAuditStore(): AuditStore;
   openDemoStore(): DemoStore;
   openBrowserScriptStore(): BrowserScriptStore;
+  openAcpStore(): AcpStore;
 }
 
 export function createCliContext(options: GlobalOptions, userAgent?: string): CliContext {
@@ -168,5 +170,6 @@ export function createCliContext(options: GlobalOptions, userAgent?: string): Cl
     openAuditStore: () => createSqliteAuditStore(),
     openDemoStore: () => createSqliteDemoStore(),
     openBrowserScriptStore: () => createSqliteBrowserScriptStore(),
+    openAcpStore: () => createSqliteAcpStore(),
   };
 }

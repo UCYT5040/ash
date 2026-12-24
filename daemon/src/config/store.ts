@@ -78,11 +78,26 @@ export interface ResolvedRunnerConfig {
   bottleName?: string;
 }
 
+export const acpProviderSchema = z.enum(["opencode", "antigravity", "claude", "grok"]);
+export type AcpProvider = z.infer<typeof acpProviderSchema>;
+
+export const acpConfigSchema = z.object({
+  provider: acpProviderSchema.optional(),
+  model: z.string().min(1).optional(),
+});
+export type AcpConfig = z.infer<typeof acpConfigSchema>;
+
+export interface ResolvedAcpConfig {
+  provider: AcpProvider;
+  model: string;
+}
+
 export const configSchema = z.object({
   ariBaseUrl: httpUrlSchema.optional(),
   defaultProgram: z.string().min(1).optional(),
   decisions: decisionsConfigSchema.optional(),
   runner: runnerConfigSchema.optional(),
+  acp: acpConfigSchema.optional(),
 });
 export type AshConfig = z.infer<typeof configSchema>;
 
@@ -235,4 +250,14 @@ export function resolveRunnerConfig(config: AshConfig): ResolvedRunnerConfig {
       ? { bottleName: config.runner.bottleName.trim() }
       : {}),
   };
+}
+
+// Returns null unless BOTH provider and model are explicitly configured (no defaults).
+export function resolveAcpConfig(config: AshConfig): ResolvedAcpConfig | null {
+  const provider = config.acp?.provider;
+  const model = config.acp?.model?.trim();
+  if (!provider || !model) {
+    return null;
+  }
+  return { provider, model };
 }

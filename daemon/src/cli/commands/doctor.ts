@@ -1,8 +1,9 @@
 import type { Command } from "commander";
+import { detectAcpProviders } from "../../acp/providers";
 import { AriAdapter } from "../../ari/adapter";
 import { getGitVersion } from "../../checks/repo";
 import { CREDENTIAL_ENV_VAR, type LoadedCredential } from "../../config/credentials";
-import { resolveRunnerConfig } from "../../config/store";
+import { resolveAcpConfig, resolveRunnerConfig } from "../../config/store";
 import { detectBottlesCli, listBottlesDetailed } from "../../runner/bottles";
 import { findChromiumBinary, getChromiumVersion } from "../../runner/chromium";
 import { detectContainerRuntime } from "../../runner/resolve";
@@ -290,6 +291,30 @@ export function registerDoctorCommand(
             }
           }
         }
+      }
+
+      // 9. ACP provider & model (optional; no defaults are assumed)
+      const detectedAcp = detectAcpProviders();
+      const acpConfig = resolveAcpConfig(loadedConfig);
+      const acpList =
+        detectedAcp.length > 0
+          ? detectedAcp.map((p) => p.id).join(", ")
+          : "none found";
+      if (!acpConfig) {
+        checks.push({
+          name: "acp",
+          status: "warn",
+          detail: `not configured (detected: ${acpList}); run \`ash acp set\` to choose provider and model`,
+        });
+      } else {
+        const installed = detectedAcp.some((p) => p.id === acpConfig.provider);
+        checks.push({
+          name: "acp",
+          status: installed ? "ok" : "warn",
+          detail: installed
+            ? `${acpConfig.provider} / ${acpConfig.model} (detected: ${acpList})`
+            : `configured ${acpConfig.provider} / ${acpConfig.model}, but binary not found in PATH (detected: ${acpList})`,
+        });
       }
 
       const hasFailure = checks.some((check) => check.status === "fail");

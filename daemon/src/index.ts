@@ -1,12 +1,14 @@
 #!/usr/bin/env bun
 import { Command, CommanderError } from "commander";
 import { readFileSync } from "node:fs";
+import { registerAcpCommands } from "./cli/commands/acp";
 import { registerAriCommands } from "./cli/commands/ari";
 import { registerChecksCommands } from "./cli/commands/checks";
 import { registerDecisionsCommands } from "./cli/commands/decisions";
 import { registerDemoCommands } from "./cli/commands/demo";
 import { registerDoctorCommand } from "./cli/commands/doctor";
 import { registerLoginCommands } from "./cli/commands/login";
+import { registerMcpCommand } from "./cli/commands/mcp";
 import { createCliContext, type CliContext, type GlobalOptions } from "./cli/context";
 import { OutputWriter } from "./cli/output";
 
@@ -88,6 +90,8 @@ async function main(): Promise<void> {
   registerLoginCommands(program, getContext);
   registerDecisionsCommands(program, getContext);
   registerDemoCommands(program, getContext);
+  registerAcpCommands(program, getContext);
+  registerMcpCommand(program, getContext);
   registerDoctorCommand(program, getContext);
   registerAriCommands(program, getContext);
   registerChecksCommands(program, getContext);
