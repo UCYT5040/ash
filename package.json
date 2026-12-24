@@ -21,8 +21,10 @@
       "name": "Simon Hennig"
     }
   ],
-  "type": "commonjs",
-  "main": "index.js",
+  "workspaces": [
+    "daemon",
+    "shared"
+  ],
   "scripts": {
     "daemon:dev": "bun --watch daemon/src/index.ts",
     "typecheck": "bun run --filter '*' typecheck",
