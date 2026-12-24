@@ -7,18 +7,24 @@ export const checkStatusSchema = z.enum([
   "skip",
   "error",
 ]);
+export type CheckStatus = z.infer<typeof checkStatusSchema>;
+
 export const checkSeveritySchema = z.enum([
   "info",
   "warning", // this may be lead to rejection or deflation
   "blocker", // this leads to rejection
 ]);
+export type CheckSeverity = z.infer<typeof checkSeveritySchema>;
+
 export const checkTierSchema = z.enum(["static", "runtime", "acp"]);
+export type CheckTier = z.infer<typeof checkTierSchema>;
 
 export const CheckEvidenceSchema = z.object({
   type: z.enum(["text", "code", "metric", "screenshot", "link"]),
   label: z.string(),
   value: z.string(),
 });
+export type CheckEvidence = z.infer<typeof CheckEvidenceSchema>;
 
 export const CheckResultSchema = z.object({
   checkId: z.string(),
@@ -30,6 +36,7 @@ export const CheckResultSchema = z.object({
   evidence: z.array(CheckEvidenceSchema).optional(),
   durationMs: z.number().nonnegative(),
 });
+export type CheckResult = z.infer<typeof CheckResultSchema>;
 
 export const DemoRecipeSchema = z.object({
   kind: z.enum(["live-url", "local", "other"]),
@@ -41,6 +48,7 @@ export const DemoRecipeSchema = z.object({
   port: z.number().int().positive().optional(),
   notes: z.array(z.string()).optional(),
 });
+export type DemoRecipe = z.infer<typeof DemoRecipeSchema>;
 
 export const AuditBundleSchema = z.object({
   projectId: z.string(),
@@ -59,3 +67,4 @@ export const AuditBundleSchema = z.object({
     }),
   ),
 });
+export type AuditBundle = z.infer<typeof AuditBundleSchema>;

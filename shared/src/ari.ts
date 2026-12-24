@@ -11,9 +11,12 @@ export const ariStatusSchema = z.enum([
   "secondpass",
   "fraudreview",
 ]);
+export type AriStatus = z.infer<typeof ariStatusSchema>;
 
 export const ariTrackSchema = z.enum(["software", "hardware"]);
+export type AriTrack = z.infer<typeof ariTrackSchema>;
 export const ariEvidenceSchema = z.enum(["commits", "elapsed", "devlog"]);
+export type AriEvidence = z.infer<typeof ariEvidenceSchema>;
 
 // a member's per-program permissions; an org viewer's derived set is drawn from the same values
 export const ariProgramPermissionSchema = z.enum([
@@ -27,9 +30,11 @@ export const ariProgramPermissionSchema = z.enum([
   "MANAGE_REVIEWERS",
   "OVERRIDE_DECISIONS",
 ]);
+export type AriProgramPermission = z.infer<typeof ariProgramPermissionSchema>;
 
 // a reviewer's decision; also the keys of a ship's `state.holds`
 const ariDecisionSchema = z.enum(["approved", "changes", "rejected"]);
+export type AriDecision = z.infer<typeof ariDecisionSchema>;
 
 // the statuses the reviewed list keeps: a reverted ship was decided, so it stays in history
 const ariDecidedStatusSchema = z.enum([
@@ -38,12 +43,14 @@ const ariDecidedStatusSchema = z.enum([
   "rejected",
   "reverted",
 ]);
+export type AriDecidedStatus = z.infer<typeof ariDecidedStatusSchema>;
 
 const ariCollaboratorSchema = z.object({
   makerId: z.string(),
   name: z.string(),
   slackId: z.string().nullable().optional(),
 });
+export type AriCollaborator = z.infer<typeof ariCollaboratorSchema>;
 
 // shared by the dashboard charts and the leaderboard
 const ariReviewerCountSchema = z.object({
@@ -53,6 +60,7 @@ const ariReviewerCountSchema = z.object({
   slackId: z.string().nullable(),
   count: z.number(),
 });
+export type AriReviewerCount = z.infer<typeof ariReviewerCountSchema>;
 
 // one bar of the weekly/monthly activity chart: `tick` is the axis label and `date` the tooltip
 const ariTrendBucketSchema = z.object({
@@ -61,9 +69,11 @@ const ariTrendBucketSchema = z.object({
   count: z.number(),
   reviewers: z.array(ariReviewerCountSchema),
 });
+export type AriTrendBucket = z.infer<typeof ariTrendBucketSchema>;
 
 // the JSON sub-resource endpoints answer this shape when they refuse a request
 export const ariApiErrorSchema = z.object({ error: z.string() });
+export type AriApiError = z.infer<typeof ariApiErrorSchema>;
 
 export const ariProgramsSchema = z.array(
   z.object({
@@ -77,6 +87,7 @@ export const ariProgramsSchema = z.array(
     member: z.boolean(), // always true for our purposes
   }),
 );
+export type AriPrograms = z.infer<typeof ariProgramsSchema>;
 
 // the program shell every page under /p/[program] extends: identity, the viewer's
 // permissions, the settings the review UI keys off, and the program switcher
@@ -117,6 +128,7 @@ export const ariProgramLayoutSchema = z.object({
     }),
   ),
 });
+export type AriProgramLayout = z.infer<typeof ariProgramLayoutSchema>;
 
 export const ariProgramOverviewSchema = z.object({
   stats: z.object({
@@ -142,6 +154,7 @@ export const ariProgramOverviewSchema = z.object({
   ),
   leaderboard: z.array(ariReviewerCountSchema), // top 10 reviewers this month
 });
+export type AriProgramOverview = z.infer<typeof ariProgramOverviewSchema>;
 
 // a queue or reviewed row: the shared submission row plus the page's own extras
 const ariSubmissionRowSchema = z.object({
@@ -159,6 +172,7 @@ const ariSubmissionRowSchema = z.object({
   thumb: z.string().nullable(),
   priority: z.boolean(),
 });
+export type AriSubmissionRow = z.infer<typeof ariSubmissionRowSchema>;
 
 export const ariProgramQueueSchema = z.object({
   rows: z.array(
@@ -180,6 +194,7 @@ export const ariProgramQueueSchema = z.object({
   startId: z.string().nullable(), // first ship this reviewer may open
   bothTracks: z.boolean(),
 });
+export type AriProgramQueue = z.infer<typeof ariProgramQueueSchema>;
 
 const ariReviewedRowSchema = z.object({
   id: z.string(),
@@ -197,6 +212,7 @@ const ariReviewedRowSchema = z.object({
   reviewerSlackId: z.string().nullable(),
   when: z.string(),
 });
+export type AriReviewedRow = z.infer<typeof ariReviewedRowSchema>;
 
 export const ariProgramReviewedSchema = z.object({
   rows: z.array(ariReviewedRowSchema),
@@ -212,6 +228,7 @@ export const ariProgramReviewedSchema = z.object({
   ),
   bothTracks: z.boolean(),
 });
+export type AriProgramReviewed = z.infer<typeof ariProgramReviewedSchema>;
 
 // GET /p/[program]/search?q= : ships and roster members matching the query
 export const ariProgramSearchSchema = z.object({
@@ -237,6 +254,7 @@ export const ariProgramSearchSchema = z.object({
     }),
   ),
 });
+export type AriProgramSearch = z.infer<typeof ariProgramSearchSchema>;
 
 // --- project (submission) detail: the review screen ---------------------------
 
@@ -261,6 +279,7 @@ const ariReviewShipSchema = z.object({
   ago: z.string(),
   priority: z.boolean(),
 });
+export type AriReviewShip = z.infer<typeof ariReviewShipSchema>;
 
 const ariReviewCollaboratorSchema = z.object({
   makerId: z.string(),
@@ -276,6 +295,7 @@ const ariReviewCollaboratorSchema = z.object({
   // a check that says their time counts for nothing: they stay on the ship but not in the rail
   excluded: z.object({ seconds: z.number(), reason: z.string() }).nullable(),
 });
+export type AriReviewCollaborator = z.infer<typeof ariReviewCollaboratorSchema>;
 
 const ariReviewMakerSchema = z.object({
   name: z.string(),
@@ -283,6 +303,7 @@ const ariReviewMakerSchema = z.object({
   slackId: z.string().nullable(),
   hackatimeUserId: z.string().nullable(),
 });
+export type AriReviewMaker = z.infer<typeof ariReviewMakerSchema>;
 
 const ariFileHourSchema = z.object({
   path: z.string(),
@@ -290,6 +311,7 @@ const ariFileHourSchema = z.object({
   bytes: z.number().nullable(),
   status: z.enum(["head", "history", "none"]),
 });
+export type AriFileHour = z.infer<typeof ariFileHourSchema>;
 
 // a maker's earlier approved ship, shown for context
 const ariPastProjectSchema = z.object({
@@ -305,6 +327,7 @@ const ariPastProjectSchema = z.object({
   creditedSeconds: z.number(),
   approvedAt: z.string().nullable(),
 });
+export type AriPastProject = z.infer<typeof ariPastProjectSchema>;
 
 const ariCommitRowSchema = z.object({
   id: z.string(),
@@ -325,6 +348,7 @@ const ariCommitRowSchema = z.object({
     }),
   ),
 });
+export type AriCommitRow = z.infer<typeof ariCommitRowSchema>;
 
 const ariClipRowSchema = z.object({
   id: z.string(),
@@ -337,6 +361,7 @@ const ariClipRowSchema = z.object({
   makerId: z.string().nullable(),
   makerName: z.string().nullable(),
 });
+export type AriClipRow = z.infer<typeof ariClipRowSchema>;
 
 const ariDevlogRowSchema = z.object({
   id: z.string(),
@@ -349,6 +374,7 @@ const ariDevlogRowSchema = z.object({
   makerId: z.string().nullable(),
   makerName: z.string().nullable(),
 });
+export type AriDevlogRow = z.infer<typeof ariDevlogRowSchema>;
 
 const ariShipHoursSchema = z.object({
   hackatimeSeconds: z.number(),
@@ -358,6 +384,7 @@ const ariShipHoursSchema = z.object({
   programSeconds: z.number(),
   aiDiscountedSeconds: z.number(),
 });
+export type AriShipHours = z.infer<typeof ariShipHoursSchema>;
 
 const ariSourceSecondsSchema = z.object({
   hackatime: z.number(),
@@ -365,10 +392,12 @@ const ariSourceSecondsSchema = z.object({
   lapse: z.number(),
   program: z.number(),
 });
+export type AriSourceSeconds = z.infer<typeof ariSourceSecondsSchema>;
 
 const ariPersonSecondsSchema = ariSourceSecondsSchema.extend({
   total: z.number(),
 });
+export type AriPersonSeconds = z.infer<typeof ariPersonSecondsSchema>;
 
 // the settlement engine's input, passed to previewSettlement as-is
 const ariSettlementEvidenceSchema = z.object({
@@ -409,6 +438,7 @@ const ariSettlementEvidenceSchema = z.object({
   // fixed cuts decided outside the review, keyed by makerId
   deductionsSeconds: z.record(z.number()).nullable().optional(),
 });
+export type AriSettlementEvidence = z.infer<typeof ariSettlementEvidenceSchema>;
 
 const ariReviewWarningSchema = z.object({
   id: z.string(),
@@ -419,6 +449,7 @@ const ariReviewWarningSchema = z.object({
   action: z.string(),
   matched: z.array(z.object({ key: z.string(), value: z.string() })),
 });
+export type AriReviewWarning = z.infer<typeof ariReviewWarningSchema>;
 
 const ariFixTargetSchema = z.object({
   reviewId: z.string(),
@@ -429,6 +460,7 @@ const ariFixTargetSchema = z.object({
   note: z.string(),
   audit: z.string().nullable(),
 });
+export type AriFixTarget = z.infer<typeof ariFixTargetSchema>;
 
 const ariReviewFieldDefinitionSchema = z.object({
   id: z.string(),
@@ -439,6 +471,7 @@ const ariReviewFieldDefinitionSchema = z.object({
   options: z.array(z.string()),
   required: z.boolean(),
 });
+export type AriReviewFieldDefinition = z.infer<typeof ariReviewFieldDefinitionSchema>;
 
 const ariPastReviewSchema = z.object({
   reviewId: z.string(),
@@ -456,6 +489,7 @@ const ariPastReviewSchema = z.object({
   audit: z.string().nullable(),
   collaboratorNotes: z.array(z.object({ name: z.string(), note: z.string() })),
 });
+export type AriPastReview = z.infer<typeof ariPastReviewSchema>;
 
 const ariAdjustmentsSchema = z.object({
   devlogs: z.record(z.number()).optional(),
@@ -465,12 +499,14 @@ const ariAdjustmentsSchema = z.object({
   commits: z.record(z.number()).optional(),
   after: z.record(z.number()).optional(),
 });
+export type AriAdjustments = z.infer<typeof ariAdjustmentsSchema>;
 
 const ariFieldValueSchema = z.union([
   z.string(),
   z.boolean(),
   z.array(z.string()),
 ]);
+export type AriFieldValue = z.infer<typeof ariFieldValueSchema>;
 
 // the unsaved review form state; also the request body POST review/[id]/draft accepts
 export const ariDecisionDraftSchema = z.object({
@@ -486,6 +522,7 @@ export const ariDecisionDraftSchema = z.object({
   checks: z.array(z.boolean()),
   fixChecks: z.array(z.string()),
 });
+export type AriDecisionDraft = z.infer<typeof ariDecisionDraftSchema>;
 
 // what the review rail shows for a decided ship
 const ariRecordedDecisionSchema = ariDecisionDraftSchema.extend({
@@ -513,6 +550,7 @@ const ariRecordedDecisionSchema = ariDecisionDraftSchema.extend({
   }),
   deductedSeconds: z.number(),
 });
+export type AriRecordedDecision = z.infer<typeof ariRecordedDecisionSchema>;
 
 // the review screen's full page payload
 export const ariProjectSchema = z.object({
@@ -615,6 +653,7 @@ export const ariProjectSchema = z.object({
   // keyed by the private review tile it feeds; empty without the private module
   privatePanels: z.record(z.unknown()),
 });
+export type AriProject = z.infer<typeof ariProjectSchema>;
 
 // --- review sub-resources (fetched after the review screen loads) -------------
 
@@ -651,10 +690,12 @@ const ariTimelineItemSchema = z.object({
     .array(z.object({ label: z.string(), from: z.string(), to: z.string() }))
     .optional(),
 });
+export type AriTimelineItem = z.infer<typeof ariTimelineItemSchema>;
 
 export const ariProjectTimelineSchema = z.object({
   items: z.array(ariTimelineItemSchema),
 });
+export type AriProjectTimeline = z.infer<typeof ariProjectTimelineSchema>;
 
 // GET review/[id]/maker
 export const ariProjectMakersSchema = z.object({
@@ -669,21 +710,25 @@ export const ariProjectMakersSchema = z.object({
     }),
   ),
 });
+export type AriProjectMakers = z.infer<typeof ariProjectMakersSchema>;
 
 // GET review/[id]/readme
 export const ariProjectReadmeSchema = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(true), html: z.string() }),
   z.object({ ok: z.literal(false), message: z.string() }),
 ]);
+export type AriProjectReadme = z.infer<typeof ariProjectReadmeSchema>;
 
 // GET review/[id]/filesource?path=
 export const ariProjectFileSourceSchema = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(true), content: z.string(), truncated: z.boolean() }),
   z.object({ ok: z.literal(false), message: z.string() }),
 ]);
+export type AriProjectFileSource = z.infer<typeof ariProjectFileSourceSchema>;
 
 // POST review/[id]/draft : body is ariDecisionDraftSchema
 export const ariProjectDraftSchema = z.union([
   z.object({ ok: z.literal(true) }),
   ariApiErrorSchema,
 ]);
+export type AriProjectDraft = z.infer<typeof ariProjectDraftSchema>;
