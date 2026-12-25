@@ -4,7 +4,7 @@ import { and, desc, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { issueReviewerToken, revokeReviewerToken } from './auth';
 import type { CoordinatorDb } from './db';
-import { daemonOnboardingDrafts, daemons, programNames, user } from './db/schema';
+import { daemonOnboardingDrafts, daemons, programNames, user, userDaemonLinks } from './db/schema';
 
 export const DEFAULT_LOCAL_DAEMON_URL = `http://127.0.0.1:${DEFAULT_DAEMON_PORT}`;
 export const ONLINE_THRESHOLD_MS = 90_000;
@@ -84,6 +84,64 @@ export interface DaemonDirectoryItem {
 	programEntries: DaemonProgramEntry[];
 	registeredAt: string;
 	lastSeenAt: string;
+}
+
+export interface UserDaemonLink {
+	userId: string;
+	daemonId: string;
+	daemonUrl: string;
+	daemonToken: string;
+	updatedAt: string;
+}
+
+export function upsertUserDaemonLink(
+	db: CoordinatorDb,
+	input: { userId: string; daemonId: string; daemonUrl: string; daemonToken: string },
+	now: Date = new Date()
+): { ok: true; link: UserDaemonLink } | { ok: false; error: string } {
+	const daemonId = input.daemonId.trim();
+	const daemonToken = input.daemonToken.trim();
+	const normalizedUrl = isLoopbackHttpUrl(input.daemonUrl);
+	if (!daemonId) return { ok: false, error: 'Daemon ID is required.' };
+	if (!daemonToken) return { ok: false, error: 'Daemon bearer token is required.' };
+	if (!normalizedUrl) {
+		return { ok: false, error: 'Daemon URL must be a loopback http://127.0.0.1 or localhost URL.' };
+	}
+
+	const updatedAt = now.toISOString();
+	db.insert(userDaemonLinks)
+		.values({
+			userId: input.userId,
+			daemonId,
+			daemonUrl: normalizedUrl,
+			daemonToken,
+			updatedAt
+		})
+		.onConflictDoUpdate({
+			target: [userDaemonLinks.userId, userDaemonLinks.daemonId],
+			set: { daemonUrl: normalizedUrl, daemonToken, updatedAt }
+		})
+		.run();
+
+	return {
+		ok: true,
+		link: {
+			userId: input.userId,
+			daemonId,
+			daemonUrl: normalizedUrl,
+			daemonToken,
+			updatedAt
+		}
+	};
+}
+
+export function listUserDaemonLinks(db: CoordinatorDb, userId: string): UserDaemonLink[] {
+	return db
+		.select()
+		.from(userDaemonLinks)
+		.where(eq(userDaemonLinks.userId, userId))
+		.orderBy(desc(userDaemonLinks.updatedAt))
+		.all();
 }
 
 export function upsertProgramNames(
@@ -462,6 +520,19 @@ export function submitOnboardingDraft(
 	}
 
 	const nowIso = now.toISOString();
+	if (draft.daemonId && draft.daemonToken) {
+		upsertUserDaemonLink(
+			db,
+			{
+				userId,
+				daemonId: draft.daemonId,
+				daemonUrl: draft.daemonUrl,
+				daemonToken: draft.daemonToken
+			},
+			now
+		);
+	}
+
 	db.update(daemonOnboardingDrafts)
 		.set({
 			status: 'submitted',

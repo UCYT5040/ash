@@ -557,6 +557,67 @@ export async function createDaemonServer(
           });
         }
 
+        if (request.method === "GET" && pathname === "/api/ari/queue") {
+          const program = url.searchParams.get("program")?.trim();
+          if (!program) {
+            return json({ error: "Missing required query parameter: program" }, 400);
+          }
+
+          const rawPage = url.searchParams.get("page");
+          let page = 1;
+          if (rawPage !== null && rawPage.trim() !== "") {
+            if (!/^\d+$/.test(rawPage.trim())) {
+              return json({ error: "Query parameter 'page' must be a positive integer." }, 400);
+            }
+            page = Number.parseInt(rawPage.trim(), 10);
+            if (page < 1) {
+              return json({ error: "Query parameter 'page' must be a positive integer." }, 400);
+            }
+          }
+
+          const rawSort = url.searchParams.get("sort")?.trim();
+          let sort: "oldest" | "hours" = "oldest";
+          if (rawSort) {
+            if (rawSort !== "oldest" && rawSort !== "hours") {
+              return json({ error: "Query parameter 'sort' must be 'oldest' or 'hours'." }, 400);
+            }
+            sort = rawSort;
+          }
+
+          const rawTrack = url.searchParams.get("track")?.trim();
+          let track: "software" | "hardware" | undefined;
+          if (rawTrack) {
+            if (rawTrack !== "software" && rawTrack !== "hardware") {
+              return json(
+                { error: "Query parameter 'track' must be 'software' or 'hardware'." },
+                400,
+              );
+            }
+            track = rawTrack;
+          }
+
+          const ariCred = await loadAriCookie(options.credentialOptions);
+          if (!ariCred) {
+            return json({ error: "Ari session cookie is not configured." }, 400);
+          }
+
+          const ariBaseUrl = resolveBaseUrl(config);
+          const adapter = new AriAdapter({
+            baseUrl: ariBaseUrl,
+            cookie: ariCred.value,
+          });
+          const queue = await adapter.getQueue(program, {
+            page,
+            sort,
+            ...(track ? { track } : {}),
+          });
+          return json({
+            program,
+            ariBaseUrl,
+            queue,
+          });
+        }
+
         // --- Config ---
         if (request.method === "GET" && pathname === "/api/config") {
           return json(await getConfigPayload());

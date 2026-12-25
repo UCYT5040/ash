@@ -373,6 +373,20 @@ describe("daemon HTTP server", () => {
       const jobsRes = await fetch(`${handle.url}/api/jobs`, { headers: authHeaders });
       expect(jobsRes.status).toBe(200);
       expect(await jobsRes.json()).toEqual({ jobs: [] });
+
+      // /api/ari/queue validates program param and missing Ari cookie.
+      const queueNoProg = await fetch(`${handle.url}/api/ari/queue`, { headers: authHeaders });
+      expect(queueNoProg.status).toBe(400);
+
+      const queueBadPage = await fetch(`${handle.url}/api/ari/queue?program=demo&page=0`, {
+        headers: authHeaders,
+      });
+      expect(queueBadPage.status).toBe(400);
+
+      const queueNoCookie = await fetch(`${handle.url}/api/ari/queue?program=demo`, {
+        headers: authHeaders,
+      });
+      expect(queueNoCookie.status).toBe(400);
     } finally {
       await handle.stop();
     }

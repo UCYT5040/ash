@@ -140,6 +140,23 @@ export const programNames = sqliteTable('program_names', {
 	updatedAt: text('updated_at').notNull()
 });
 
+export const userDaemonLinks = sqliteTable(
+	'user_daemon_links',
+	{
+		userId: text('user_id')
+			.notNull()
+			.references(() => user.id, { onDelete: 'cascade' }),
+		daemonId: text('daemon_id').notNull(),
+		daemonUrl: text('daemon_url').notNull(),
+		daemonToken: text('daemon_token').notNull(),
+		updatedAt: text('updated_at').notNull()
+	},
+	(table) => [
+		primaryKey({ columns: [table.userId, table.daemonId] }),
+		index('idx_user_daemon_links_user').on(table.userId)
+	]
+);
+
 export const daemonOnboardingDrafts = sqliteTable(
 	'daemon_onboarding_drafts',
 	{

@@ -1,3 +1,5 @@
+import type { AriProgramQueue } from '@ash/shared';
+
 export class DaemonClientError extends Error {
 	readonly status?: number;
 	readonly unreachable: boolean;
@@ -348,6 +350,133 @@ export function getBottlesCapabilities(
 	token: string
 ): Promise<BottlesCapabilitiesResponse> {
 	return daemonFetch<BottlesCapabilitiesResponse>(baseUrl, '/api/capabilities/bottles', { token });
+}
+
+export type AriQueueRow = AriProgramQueue['rows'][number];
+
+export interface AriQueueResponse {
+	program: string;
+	ariBaseUrl: string;
+	queue: AriProgramQueue;
+}
+
+export interface DaemonJobSummary {
+	id: string;
+	kind: 'check' | 'triage';
+	source: 'manual' | 'background';
+	programSlug: string;
+	projectId: string;
+	status: 'queued' | 'running' | 'completed' | 'failed' | 'skipped';
+	startedAt: string;
+	finishedAt: string | null;
+	error: string | null;
+	summary: string | null;
+}
+
+export function getAriQueue(
+	baseUrl: string,
+	token: string,
+	params: {
+		program: string;
+		page?: number;
+		sort?: 'oldest' | 'hours';
+		track?: 'software' | 'hardware';
+	},
+	signal?: AbortSignal
+): Promise<AriQueueResponse> {
+	const qs = new URLSearchParams({ program: params.program });
+	if (params.page !== undefined) qs.set('page', String(params.page));
+	if (params.sort) qs.set('sort', params.sort);
+	if (params.track) qs.set('track', params.track);
+	return daemonFetch<AriQueueResponse>(baseUrl, `/api/ari/queue?${qs.toString()}`, {
+		token,
+		signal
+	});
+}
+
+export function listDaemonJobs(
+	baseUrl: string,
+	token: string,
+	signal?: AbortSignal
+): Promise<{ jobs: DaemonJobSummary[] }> {
+	return daemonFetch<{ jobs: DaemonJobSummary[] }>(baseUrl, '/api/jobs', { token, signal });
+}
+
+export function startTriageJob(
+	baseUrl: string,
+	token: string,
+	body: { programSlug: string; projectId: string; takeover?: boolean }
+): Promise<{ ok: true; job: DaemonJobSummary }> {
+	return daemonFetch<{ ok: true; job: DaemonJobSummary }>(baseUrl, '/api/triage/run', {
+		method: 'POST',
+		token,
+		body
+	});
+}
+
+export function subscribeDaemonEvents(
+	baseUrl: string,
+	token: string,
+	handlers: {
+		onJob?: (job: DaemonJobSummary) => void;
+		onCoordinatorEvent?: (event: unknown) => void;
+		onError?: () => void;
+	}
+): () => void {
+	const abort = new AbortController();
+	const url = `${baseUrl.replace(/\/+$/, '')}/api/events`;
+
+	void (async () => {
+		try {
+			const res = await fetch(url, {
+				headers: { authorization: `Bearer ${token}` },
+				cache: 'no-store',
+				signal: abort.signal
+			});
+			if (!res.ok || !res.body) {
+				handlers.onError?.();
+				return;
+			}
+			const reader = res.body.getReader();
+			const decoder = new TextDecoder();
+			let buffer = '';
+
+			while (!abort.signal.aborted) {
+				const { value, done } = await reader.read();
+				if (done) break;
+				buffer += decoder.decode(value, { stream: true });
+
+				while (true) {
+					const sep = buffer.indexOf('\n\n');
+					if (sep === -1) break;
+					const frame = buffer.slice(0, sep);
+					buffer = buffer.slice(sep + 2);
+
+					let eventName = '';
+					const dataLines: string[] = [];
+					for (const line of frame.split(/\r?\n/)) {
+						if (line.startsWith('event:')) eventName = line.slice(6).trim();
+						else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+					}
+					if (!eventName || dataLines.length === 0) continue;
+					try {
+						const payload = JSON.parse(dataLines.join('\n')) as unknown;
+						if (eventName === 'job') {
+							handlers.onJob?.(payload as DaemonJobSummary);
+						} else if (eventName === 'coordinator.event') {
+							handlers.onCoordinatorEvent?.(payload);
+						}
+					} catch {
+						// ignore malformed event payload
+					}
+				}
+			}
+		} catch {
+			if (!abort.signal.aborted) handlers.onError?.();
+		}
+	})();
+
+	return () => abort.abort();
 }
 
 export async function disconnectDaemonCoordinator(baseUrl: string, token: string): Promise<void> {

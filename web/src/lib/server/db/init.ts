@@ -115,6 +115,17 @@ const SCHEMA_SQL = `
     updated_at TEXT NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS user_daemon_links (
+    user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+    daemon_id TEXT NOT NULL,
+    daemon_url TEXT NOT NULL,
+    daemon_token TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, daemon_id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_user_daemon_links_user
+    ON user_daemon_links (user_id);
+
   CREATE TABLE IF NOT EXISTS daemon_onboarding_drafts (
     draft_id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,
