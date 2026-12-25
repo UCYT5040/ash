@@ -17,6 +17,7 @@ const styleAnalysisJsonSchema = z.object({
   overallSummary: z.string(),
   mannerisms: z.array(z.string()),
   justificationStyle: z.string(),
+  rejectionAuditStyle: z.string().optional(),
   technicalFeaturesStyle: z.string(),
   makerNoteStyle: z.string(),
   rejectMessageStyle: z.string(),
@@ -35,12 +36,15 @@ export function selectCuratedExamples(samples: readonly SampledPastReview[]): St
     list: readonly SampledPastReview[],
     maxCount: number,
     pickText: (s: SampledPastReview) => string | null,
+    opts: { minLength?: number; targetLength?: number } = {},
   ) => {
+    const minLength = opts.minLength ?? 12;
+    const targetLength = opts.targetLength ?? 220;
     const candidates = list
       .map((s) => ({ s, text: (pickText(s) ?? "").trim() }))
-      .filter((x) => x.text.length >= 12)
+      .filter((x) => x.text.length >= minLength)
       .sort((a, b) => {
-        const score = (len: number) => Math.abs(len - 220);
+        const score = (len: number) => Math.abs(len - targetLength);
         return score(a.text.length) - score(b.text.length);
       });
 
@@ -61,6 +65,14 @@ export function selectCuratedExamples(samples: readonly SampledPastReview[]): St
     samples.filter((s) => s.decision === "approved"),
     3,
     (s) => s.justification,
+    { minLength: 12, targetLength: 220 },
+  );
+  pushSample(
+    "rejectionAudit",
+    samples.filter((s) => s.decision !== "approved"),
+    3,
+    (s) => s.justification,
+    { minLength: 2, targetLength: 35 },
   );
   // Horizons has no technical features; pull strictly from Ari.
   pushSample(
@@ -68,18 +80,21 @@ export function selectCuratedExamples(samples: readonly SampledPastReview[]): St
     samples.filter((s) => s.source === "ari" && Boolean(s.technicalFeatures)),
     2,
     (s) => s.technicalFeatures,
+    { minLength: 12 },
   );
   pushSample(
     "makerNote",
     samples.filter((s) => s.decision === "approved"),
     2,
     (s) => s.makerNote,
+    { minLength: 12 },
   );
   pushSample(
     "rejectMessage",
     samples.filter((s) => s.decision !== "approved"),
     3,
     (s) => s.makerNote,
+    { minLength: 12 },
   );
 
   return examples;
@@ -100,7 +115,11 @@ export function buildStyleAnalysisPrompt(
       );
     }
     if (s.justification) {
-      lines.push(`Justification: ${trimSnippet(s.justification, 500)}`);
+      lines.push(
+        s.decision === "approved"
+          ? `Approval Justification: ${trimSnippet(s.justification, 500)}`
+          : `Internal Audit Note (${s.decision}): ${trimSnippet(s.justification, 500)}`,
+      );
     }
     if (s.source === "ari" && s.technicalFeatures) {
       lines.push(`Technical Features (Ari): ${trimSnippet(s.technicalFeatures, 300)}`);
@@ -120,9 +139,10 @@ export function buildStyleAnalysisPrompt(
     "You are analyzing a Hack Club project reviewer's past written reviews so an AI assistant can imitate their authentic, realistic voice instead of writing stiff generic text.",
     "",
     `Sample stats: ${stats.totalCount} total (${stats.ariCount} Ari, ${stats.horizonsCount} Horizons); ${stats.approvedCount} approved, ${stats.changesCount} changes, ${stats.rejectedCount} rejected.`,
-    `Average word counts: justification=${stats.avgJustificationWords ?? "n/a"}, techFeatures=${stats.avgTechFeaturesWords ?? "n/a"}, makerNote=${stats.avgMakerNoteWords ?? "n/a"}, rejectMessage=${stats.avgRejectMessageWords ?? "n/a"}.`,
+    `Average word counts: justification=${stats.avgJustificationWords ?? "n/a"}, rejectionAudit=${stats.avgRejectionAuditWords ?? "n/a"}, techFeatures=${stats.avgTechFeaturesWords ?? "n/a"}, makerNote=${stats.avgMakerNoteWords ?? "n/a"}, rejectMessage=${stats.avgRejectMessageWords ?? "n/a"}.`,
     "",
     "Important: Horizons submissions do NOT have Technical Features. Derive `technicalFeaturesStyle` strictly from Ari samples (or state concisely if no Ari samples are present).",
+    "Important: Distinguish approval justifications (`justificationStyle`) from rejection/changes internal audit notes (`rejectionAuditStyle`) — reviewers frequently use ultra-brief informal shorthand (e.g. a few words or one short sentence) for `changes`/`rejected` internal notes and leave `technicalFeatures` empty on non-approvals.",
     "",
     "Examine tone, sentence length, capitalization/punctuation habits, typical greetings/closings, casual vs formal phrasing, recurring phrases/mannerisms, and how they discuss commits/hours/AI/deflation.",
     "",
@@ -134,6 +154,7 @@ export function buildStyleAnalysisPrompt(
           "Specific phrasing, punctuation, greeting, or structural habit observed in the samples",
         ],
         justificationStyle: "How they write internal approval justifications",
+        rejectionAuditStyle: "How they write internal audit notes for changes-requested and rejected verdicts",
         technicalFeaturesStyle: "How they write technical features (Ari only)",
         makerNoteStyle: "How they write approval maker notes",
         rejectMessageStyle: "How they write changes-requested and rejection notes",
@@ -176,6 +197,10 @@ function buildFallbackAnalysis(stats: StyleSampleStats): z.infer<typeof styleAna
       stats.avgJustificationWords !== undefined
         ? `Aim for roughly ${Math.round(stats.avgJustificationWords)} words per justification, natural and grounded in concrete evidence.`
         : "Write concise, natural justifications grounded in concrete evidence.",
+    rejectionAuditStyle:
+      stats.avgRejectionAuditWords !== undefined
+        ? `Keep internal audit notes for changes/rejections very brief and direct (~${Math.round(stats.avgRejectionAuditWords)} words); leave technical features empty unless needed.`
+        : "Keep internal audit notes for changes/rejections very brief and direct (a few words or one short sentence); leave technical features empty unless needed.",
     technicalFeaturesStyle:
       stats.ariCount > 0 && stats.avgTechFeaturesWords !== undefined
         ? `Ari-derived average length is ~${Math.round(stats.avgTechFeaturesWords)} words covering stack and key features.`
@@ -252,7 +277,13 @@ export async function analyzeReviewerStyle(
     await client.close();
   }
 
-  const finalAnalysis = analysis ?? buildFallbackAnalysis(stats);
+  const fallback = buildFallbackAnalysis(stats);
+  const finalAnalysis = analysis
+    ? {
+        ...analysis,
+        rejectionAuditStyle: analysis.rejectionAuditStyle?.trim() || fallback.rejectionAuditStyle,
+      }
+    : fallback;
   return ReviewerStyleProfileSchema.parse({
     ...finalAnalysis,
     examples,
@@ -300,6 +331,7 @@ export function buildEditAnalysisPrompt(
           overallSummary: currentProfile.overallSummary,
           mannerisms: currentProfile.mannerisms,
           justificationStyle: currentProfile.justificationStyle,
+          rejectionAuditStyle: currentProfile.rejectionAuditStyle ?? "",
           technicalFeaturesStyle: currentProfile.technicalFeaturesStyle,
           makerNoteStyle: currentProfile.makerNoteStyle,
           rejectMessageStyle: currentProfile.rejectMessageStyle,
@@ -324,6 +356,7 @@ export function buildEditAnalysisPrompt(
         overallSummary: "Updated 2-3 sentence overview of the reviewer's voice",
         mannerisms: ["Updated list of concrete habits and phrasing patterns"],
         justificationStyle: "Updated guidance for internal approval justifications",
+        rejectionAuditStyle: "Updated guidance for internal audit notes on changes-requested and rejected verdicts",
         technicalFeaturesStyle: "Updated guidance for technical features",
         makerNoteStyle: "Updated guidance for approval maker notes",
         rejectMessageStyle: "Updated guidance for changes-requested and rejection notes",
@@ -406,6 +439,9 @@ export async function analyzeReviewerEdits(
     overallSummary: parsed.overallSummary,
     mannerisms: parsed.mannerisms,
     justificationStyle: parsed.justificationStyle,
+    ...(parsed.rejectionAuditStyle?.trim() || baseProfile?.rejectionAuditStyle
+      ? { rejectionAuditStyle: parsed.rejectionAuditStyle?.trim() || baseProfile?.rejectionAuditStyle }
+      : {}),
     technicalFeaturesStyle: parsed.technicalFeaturesStyle,
     makerNoteStyle: parsed.makerNoteStyle,
     rejectMessageStyle: parsed.rejectMessageStyle,

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type {
+  AriProgramReviewed,
   AriProject,
   AuditBundle,
   GlobalCheckReportCreate,
@@ -14,8 +15,10 @@ import { createSqliteAcpStore } from "../src/acp/store";
 import {
   buildDeterministicRejectionReviewPrompt,
   buildTriagePrompt,
+  formatStyleProfileForPrompt,
 } from "../src/acp/triage";
 import { createSqliteAuditStore } from "../src/audit/sqlite-store";
+import type { AriAdapter } from "../src/ari/adapter";
 import { normalizeHorizonsCookie } from "../src/config/credentials";
 import { HorizonsAdapter, HorizonsAuthError } from "../src/horizons/adapter";
 import {
@@ -25,6 +28,7 @@ import {
 } from "../src/learning/analyzer";
 import {
   computeSampleStats,
+  sampleAriPastReviews,
   sampleHorizonsPastReviews,
   type SampledPastReview,
 } from "../src/learning/sampler";
@@ -202,6 +206,239 @@ describe("horizons cookie & adapter", () => {
   });
 });
 
+describe("sampleAriPastReviews", () => {
+  function makeRecorded(overrides: Partial<NonNullable<AriProject["recorded"]>> = {}): NonNullable<AriProject["recorded"]> {
+    return {
+      reviewId: "rev_1",
+      decision: "approved",
+      settlementVersion: 1,
+      timeModel: "seconds",
+      madeByViewer: true,
+      reviewerName: "Ada Lovelace",
+      earlierInputs: null,
+      decidedAt: "2026-12-24T00:00:00.000Z",
+      when: "1h",
+      approvedSeconds: 7200,
+      reported: {
+        approvedSeconds: 7200,
+        breakdown: { hackatime: 7200, journals: 0, lapse: 0, program: 0 },
+        people: {},
+      },
+      note: "Nice work!",
+      audit: "Solid build, tested on Linux, all 2h approved.",
+      technicalFeatures: "Rust CLI with clap.",
+      deflationReason: "",
+      adjustments: {},
+      deflateSeconds: null,
+      collaboratorDeflates: {},
+      collaboratorNotes: {},
+      fieldValues: {},
+      checks: [],
+      fixChecks: [],
+      ...overrides,
+    };
+  }
+
+  function makeReviewedRow(overrides: Partial<AriProgramReviewed["rows"][number]> = {}): AriProgramReviewed["rows"][number] {
+    return {
+      id: "sub_a",
+      title: "App A",
+      author: "Maker",
+      authorSlackId: null,
+      color: "#338eda",
+      approvedSeconds: 3600,
+      status: "approved",
+      track: "software",
+      thumb: null,
+      reviewerName: "Ada Lovelace",
+      reviewerColor: "#000000",
+      reviewerSlackId: "U_ADA",
+      when: "1h",
+      ...overrides,
+    };
+  }
+
+  test("queries approved, changes, and rejected separately, skips System rows, and harvests matching pastReviews", async () => {
+    const queriedDecisions: Array<string[] | undefined> = [];
+    const approvedRows = Array.from({ length: 12 }, (_, i) =>
+      makeReviewedRow({ id: `app_${i}`, title: `Approved ${i}`, status: "approved" }),
+    );
+    const changesRows = [
+      makeReviewedRow({ id: "chg_1", title: "Changes 1", status: "changes" }),
+    ];
+    const rejectedRows = [
+      makeReviewedRow({ id: "sys_1", title: "System Reject", status: "rejected", reviewerName: "System", reviewerSlackId: null }),
+      makeReviewedRow({ id: "rej_1", title: "Reject 1", status: "rejected" }),
+    ];
+
+    const projects: Record<string, AriProject> = {};
+    for (let i = 0; i < 12; i++) {
+      const p = makeFakeProject();
+      p.ship.id = `app_${i}`;
+      p.ship.title = `Approved ${i}`;
+      p.recorded = makeRecorded({ reviewId: `rev_app_${i}`, decision: "approved" });
+      if (i === 0) {
+        p.pastReviews = [
+          {
+            reviewId: "pr_dup",
+            shipId: "app_0",
+            version: 1,
+            decision: "changes",
+            reviewerName: "Ada Lovelace",
+            reviewerColor: "#000",
+            reviewerSlackId: "U_ADA",
+            createdAt: "2026-12-20T00:00:00.000Z",
+            when: "4d",
+            approvedSeconds: 0,
+            note: "Hi! Please update your screenshot.",
+            audit: "bad screenshot",
+            collaboratorNotes: [],
+          },
+          {
+            reviewId: "pr_sys",
+            shipId: "app_0",
+            version: 1,
+            decision: "rejected",
+            reviewerName: "System",
+            reviewerColor: "#000",
+            reviewerSlackId: null,
+            createdAt: "2026-12-19T00:00:00.000Z",
+            when: "5d",
+            approvedSeconds: 0,
+            note: "Auto-rejected",
+            audit: "Auto-rejected: 404",
+            collaboratorNotes: [],
+          },
+          {
+            reviewId: "pr_other",
+            shipId: "app_0",
+            version: 1,
+            decision: "changes",
+            reviewerName: "Other Reviewer",
+            reviewerColor: "#000",
+            reviewerSlackId: "U_OTHER",
+            createdAt: "2026-12-18T00:00:00.000Z",
+            when: "6d",
+            approvedSeconds: 0,
+            note: "Other note",
+            audit: "ai readme",
+            collaboratorNotes: [],
+          },
+        ];
+      }
+      if (i === 1) {
+        // Duplicate reviewId across projects should be deduped.
+        p.pastReviews = [
+          {
+            reviewId: "pr_dup",
+            shipId: "app_1",
+            version: 1,
+            decision: "changes",
+            reviewerName: "Ada Lovelace",
+            reviewerColor: "#000",
+            reviewerSlackId: "U_ADA",
+            createdAt: "2026-12-20T00:00:00.000Z",
+            when: "4d",
+            approvedSeconds: 0,
+            note: "Hi! Please update your screenshot.",
+            audit: "bad screenshot",
+            collaboratorNotes: [],
+          },
+        ];
+      }
+      projects[`app_${i}`] = p;
+    }
+
+    const chgProj = makeFakeProject();
+    chgProj.ship.id = "chg_1";
+    chgProj.ship.title = "Changes 1";
+    chgProj.recorded = makeRecorded({
+      reviewId: "rev_chg_1",
+      decision: "changes",
+      audit: "ai readme",
+      note: "Please rewrite your README by hand!",
+      technicalFeatures: "",
+    });
+    projects["chg_1"] = chgProj;
+
+    const rejProj = makeFakeProject();
+    rejProj.ship.id = "rej_1";
+    rejProj.ship.title = "Reject 1";
+    rejProj.recorded = makeRecorded({
+      reviewId: "rev_rej_1",
+      decision: "rejected",
+      audit: "slop :/",
+      note: "Too much AI for Phantom.",
+      technicalFeatures: "",
+    });
+    projects["rej_1"] = rejProj;
+
+    const mockAdapter = {
+      async getCurrentUser() {
+        return { id: "u1", name: "Ada Lovelace", slackId: "U_ADA" };
+      },
+      async getReviewed(_program: string, opts: { page?: number; decisions?: string[] } = {}) {
+        queriedDecisions.push(opts.decisions);
+        const page = opts.page ?? 1;
+        if (page > 1) {
+          return { rows: [], total: 0, page, track: null, decisions: [], tallies: [] };
+        }
+        const dec = opts.decisions?.[0];
+        const rows =
+          dec === "approved"
+            ? approvedRows
+            : dec === "changes"
+              ? changesRows
+              : dec === "rejected"
+                ? rejectedRows
+                : [];
+        return { rows, total: rows.length, page, track: null, decisions: [], tallies: [] };
+      },
+      async getProject(_program: string, id: string) {
+        const found = projects[id];
+        if (!found) throw new Error(`Missing project ${id}`);
+        return found;
+      },
+    } as unknown as AriAdapter;
+
+    const samples = await sampleAriPastReviews(mockAdapter, {
+      programs: ["phantom"],
+      limit: 6,
+      mineOnly: true,
+    });
+
+    expect(queriedDecisions).toContainEqual(["approved"]);
+    expect(queriedDecisions).toContainEqual(["changes"]);
+    expect(queriedDecisions).toContainEqual(["rejected"]);
+    expect(samples.length).toBeLessThanOrEqual(6);
+    expect(samples.some((s) => s.decision === "rejected" && s.justification === "slop :/")).toBe(true);
+    expect(samples.some((s) => s.decision === "changes" && s.justification === "ai readme")).toBe(true);
+    expect(samples.some((s) => s.id.includes("sys_1"))).toBe(false);
+
+    // Ensure non-mine/system pastReviews excluded and pastReviews harvested when limit has room
+    const widerSamples = await sampleAriPastReviews(mockAdapter, {
+      programs: ["phantom"],
+      limit: 12,
+      mineOnly: true,
+    });
+    const harvested = widerSamples.filter((s) => s.id.includes("#pr_dup"));
+    expect(harvested).toHaveLength(1);
+    expect(harvested[0]?.justification).toBe("bad screenshot");
+    expect(widerSamples.some((s) => s.id.includes("#pr_sys"))).toBe(false);
+    expect(widerSamples.some((s) => s.id.includes("#pr_other"))).toBe(false);
+
+    // With mineOnly: false, System rows must still be skipped
+    const allSamples = await sampleAriPastReviews(mockAdapter, {
+      programs: ["phantom"],
+      limit: 12,
+      mineOnly: false,
+    });
+    expect(allSamples.some((s) => s.id.includes("sys_1"))).toBe(false);
+    expect(allSamples.some((s) => s.id.includes("#pr_sys"))).toBe(false);
+    expect(allSamples.some((s) => s.id.includes("#pr_other"))).toBe(true);
+  });
+});
+
 describe("learning/analyzer & triage prompt injection", () => {
   test("computes stats, excludes Horizons from technicalFeatures examples, and injects guide + style into triage prompt", () => {
     const samples: SampledPastReview[] = [
@@ -217,6 +454,17 @@ describe("learning/analyzer & triage prompt injection", () => {
         makerNote: "Super clean tool — all 5 hours approved!",
       },
       {
+        source: "ari",
+        id: "p/2",
+        projectTitle: "Ari Reject",
+        decision: "rejected",
+        approvedHours: 0,
+        trackedHours: 3,
+        justification: "slop :/",
+        technicalFeatures: null,
+        makerNote: "Unfortunately we cannot accept this right now.",
+      },
+      {
         source: "horizons",
         id: "200",
         projectTitle: "Horizons Reject",
@@ -230,24 +478,32 @@ describe("learning/analyzer & triage prompt injection", () => {
     ];
 
     const stats = computeSampleStats(samples);
-    expect(stats.ariCount).toBe(1);
+    expect(stats.ariCount).toBe(2);
     expect(stats.horizonsCount).toBe(1);
-    expect(stats.totalCount).toBe(2);
+    expect(stats.totalCount).toBe(3);
+    expect(stats.avgJustificationWords).toBe(14);
+    expect(stats.avgRejectionAuditWords).toBe(3);
     expect(stats.avgTechFeaturesWords).toBeGreaterThan(0);
 
     const examples = selectCuratedExamples(samples);
     const techExamples = examples.filter((e) => e.kind === "technicalFeatures");
     expect(techExamples).toHaveLength(1);
     expect(techExamples[0]?.source).toBe("ari");
+    const rejectionAuditExamples = examples.filter((e) => e.kind === "rejectionAudit");
+    expect(rejectionAuditExamples.some((e) => e.text === "slop :/")).toBe(true);
 
     const analysisPrompt = buildStyleAnalysisPrompt(samples, stats);
     expect(analysisPrompt).toContain("Horizons submissions do NOT have Technical Features");
+    expect(analysisPrompt).toContain("rejectionAudit=3");
+    expect(analysisPrompt).toContain("rejectionAuditStyle");
+    expect(analysisPrompt).toContain("Internal Audit Note (rejected): slop :/");
     expect(analysisPrompt).toContain("Ari App");
 
     const styleProfile: ReviewerStyleProfile = {
       overallSummary: "Warm, concise, evidence-driven.",
       mannerisms: ["Opens maker notes with 'Super clean'"],
       justificationStyle: "Compact sentences ending with explicit approved hours.",
+      rejectionAuditStyle: "Ultra-brief shorthand like 'bad screenshot' or 'slop :/'.",
       technicalFeaturesStyle: "Stack + 1 sentence capability summary.",
       makerNoteStyle: "Encouraging and casual.",
       rejectMessageStyle: "Direct actionable fix + warm closing.",
@@ -256,6 +512,10 @@ describe("learning/analyzer & triage prompt injection", () => {
       sourcesUsed: ["ari", "horizons"],
       updatedAt: "2026-12-24T00:00:00.000Z",
     };
+
+    const formattedStyle = formatStyleProfileForPrompt(styleProfile);
+    expect(formattedStyle).toContain("Rejection / changes internal audit style");
+    expect(formattedStyle).toContain("Ultra-brief shorthand like 'bad screenshot' or 'slop :/'.");
 
     const audit: AuditBundle = {
       projectId: "sub_1",
@@ -323,6 +583,8 @@ describe("learning/analyzer & triage prompt injection", () => {
     expect(prompt).toContain("# Custom Program Guide");
     expect(prompt).toContain("Reviewer Writing Style Profile");
     expect(prompt).toContain("Warm, concise, evidence-driven.");
+    expect(prompt).toContain("Ultra-brief shorthand like 'bad screenshot' or 'slop :/'.");
+    expect(prompt).toContain("leave empty (`\"\"`) unless specifically needed");
     expect(prompt).toContain("Opens maker notes with 'Super clean'");
     expect(prompt).toContain("report_static_check_gap");
     expect(prompt).toContain("Internal ASH Reviewer Comments (never submitted to Ari)");
@@ -400,6 +662,8 @@ describe("learning/analyzer & triage prompt injection", () => {
     expect(editPrompt).toContain("Congratulations on completing your submission!");
     expect(editPrompt).toContain("Nice work, works great!");
     expect(editPrompt).toContain("2 save(s) grouped");
+    expect(editPrompt).toContain("rejectionAuditStyle");
+    expect(editPrompt).toContain("Ultra-brief shorthand like 'bad screenshot' or 'slop :/'.");
   });
 
   test("report_static_check_gap MCP tool posts to coordinator and logs to session transcript", async () => {

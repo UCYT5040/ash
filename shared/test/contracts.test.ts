@@ -241,6 +241,8 @@ describe("@ash/shared contracts", () => {
     expect(DEFAULT_REVIEW_GUIDE_MARKDOWN).toContain("README");
     expect(DEFAULT_REVIEW_GUIDE_MARKDOWN).toContain("Prior projects");
     expect(DEFAULT_REVIEW_GUIDE_MARKDOWN).toContain("all hours were approved");
+    expect(DEFAULT_REVIEW_GUIDE_MARKDOWN).toContain("Rejection & Changes Internal Notes");
+    expect(DEFAULT_REVIEW_GUIDE_MARKDOWN).toContain("Leave `technicalFeatures` empty");
     expect(DEFAULT_REVIEW_GUIDE_MARKDOWN).toContain("Technical Features");
     expect(DEFAULT_REVIEW_GUIDE_MARKDOWN).toContain("Deflation Reasoning");
 
@@ -251,7 +253,8 @@ describe("@ash/shared contracts", () => {
       updatedBy: "U_ME",
     });
 
-    const profile = ReviewerStyleProfileSchema.parse({
+    // Legacy profile without rejectionAuditStyle stays valid
+    const legacyProfile = ReviewerStyleProfileSchema.parse({
       overallSummary: "Concise, warm, and direct.",
       mannerisms: ["Starts maker notes with 'Hey!'"],
       justificationStyle: "Bullet-free 3-5 sentences ending with approved hours.",
@@ -280,12 +283,38 @@ describe("@ash/shared contracts", () => {
       sampledAt: NOW,
       updatedAt: NOW,
     });
+    expect(legacyProfile.rejectionAuditStyle).toBeUndefined();
+
+    const profile = ReviewerStyleProfileSchema.parse({
+      ...legacyProfile,
+      rejectionAuditStyle: "Ultra-brief shorthand like 'bad screenshot' or 'slop :/'.",
+      examples: [
+        ...legacyProfile.examples,
+        {
+          id: "ex_2",
+          kind: "rejectionAudit",
+          source: "ari",
+          decision: "changes",
+          projectTitle: "Sample 2",
+          text: "bad screenshot",
+        },
+      ],
+      stats: {
+        ariCount: 1,
+        horizonsCount: 1,
+        totalCount: 2,
+        approvedCount: 1,
+        changesCount: 1,
+        rejectedCount: 0,
+        avgRejectionAuditWords: 2,
+      },
+    });
 
     const ctx = LearningContextSchema.parse({
       programSlug: "phantom",
       reviewGuide: guide,
       styleProfile: profile,
     });
-    expect(ctx.styleProfile?.examples).toHaveLength(1);
+    expect(ctx.styleProfile?.examples).toHaveLength(2);
   });
 });

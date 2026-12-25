@@ -53,6 +53,20 @@ function pickBalanced<T>(
   return [...pickedApproved, ...pickedNonApproved].slice(0, limit);
 }
 
+function isSystemReviewer(name: string | null | undefined): boolean {
+  return (name ?? "").trim().toLowerCase() === "system";
+}
+
+function interleave<T>(first: readonly T[], second: readonly T[]): T[] {
+  const out: T[] = [];
+  const maxLen = Math.max(first.length, second.length);
+  for (let i = 0; i < maxLen; i++) {
+    if (i < first.length) out.push(first[i]!);
+    if (i < second.length) out.push(second[i]!);
+  }
+  return out;
+}
+
 export async function sampleAriPastReviews(
   adapter: AriAdapter,
   opts: {
@@ -76,91 +90,170 @@ export async function sampleAriPastReviews(
     status: "approved" | "changes" | "rejected";
   }
 
+  const targetNonApproved = Math.max(1, Math.round(opts.limit * 0.35));
+  const targetApproved = opts.limit - targetNonApproved;
+  const approvedCap = Math.max(targetApproved * 2, opts.limit);
+  const nonApprovedBucketCap = Math.max(targetNonApproved * 2, 10);
+
   const approvedCandidates: Candidate[] = [];
-  const nonApprovedCandidates: Candidate[] = [];
+  const changesCandidates: Candidate[] = [];
+  const rejectedCandidates: Candidate[] = [];
   const seenIds = new Set<string>();
   const maxPagesPerProgram = 15;
 
+  const buckets: Array<{
+    decision: "approved" | "changes" | "rejected";
+    target: Candidate[];
+    cap: number;
+  }> = [
+    { decision: "approved", target: approvedCandidates, cap: approvedCap },
+    { decision: "changes", target: changesCandidates, cap: nonApprovedBucketCap },
+    { decision: "rejected", target: rejectedCandidates, cap: nonApprovedBucketCap },
+  ];
+
   for (const program of opts.programs) {
-    opts.onProgress?.(`Scanning reviewed Ari submissions in ${program}...`);
-    for (let page = 1; page <= maxPagesPerProgram; page++) {
-      let reviewed;
-      try {
-        reviewed = await adapter.getReviewed(program, {
-          page,
-          decisions: ["approved", "changes", "rejected"],
-        });
-      } catch {
-        break;
-      }
-      if (reviewed.rows.length === 0) break;
+    for (const bucket of buckets) {
+      if (bucket.target.length >= bucket.cap) continue;
+      opts.onProgress?.(`Scanning reviewed Ari ${bucket.decision} submissions in ${program}...`);
+      for (let page = 1; page <= maxPagesPerProgram; page++) {
+        let reviewed;
+        try {
+          reviewed = await adapter.getReviewed(program, {
+            page,
+            decisions: [bucket.decision],
+          });
+        } catch {
+          break;
+        }
+        if (reviewed.rows.length === 0) break;
 
-      for (const row of reviewed.rows) {
-        if (row.status === "reverted") continue;
-        const key = `${program}:${row.id}`;
-        if (seenIds.has(key)) continue;
+        for (const row of reviewed.rows) {
+          if (row.status === "reverted") continue;
+          if (isSystemReviewer(row.reviewerName)) continue;
+          const key = `${program}:${row.id}`;
+          if (seenIds.has(key)) continue;
 
-        if (opts.mineOnly) {
-          const slackMatch = Boolean(targetSlackId && row.reviewerSlackId === targetSlackId);
-          const nameMatch = Boolean(
-            targetName && row.reviewerName.trim().toLowerCase() === targetName,
-          );
-          if (!slackMatch && !nameMatch) continue;
+          if (opts.mineOnly) {
+            const slackMatch = Boolean(targetSlackId && row.reviewerSlackId === targetSlackId);
+            const nameMatch = Boolean(
+              targetName && row.reviewerName.trim().toLowerCase() === targetName,
+            );
+            if (!slackMatch && !nameMatch) continue;
+          }
+
+          seenIds.add(key);
+          bucket.target.push({
+            program,
+            id: row.id,
+            title: row.title,
+            status: row.status,
+          });
         }
 
-        seenIds.add(key);
-        const candidate: Candidate = {
-          program,
-          id: row.id,
-          title: row.title,
-          status: row.status,
-        };
-        if (row.status === "approved") approvedCandidates.push(candidate);
-        else nonApprovedCandidates.push(candidate);
-      }
-
-      if (
-        approvedCandidates.length + nonApprovedCandidates.length >=
-        opts.limit * 2
-      ) {
-        break;
+        if (bucket.target.length >= bucket.cap) {
+          break;
+        }
       }
     }
   }
 
+  const nonApprovedCandidates = interleave(rejectedCandidates, changesCandidates);
   const selected = pickBalanced(approvedCandidates, nonApprovedCandidates, opts.limit);
   opts.onProgress?.(`Fetching ${selected.length} Ari review detail(s)...`);
 
-  const fetched = await mapWithConcurrency(selected, 4, async (cand) => {
+  const fetchedGroups = await mapWithConcurrency(selected, 4, async (cand) => {
+    const recordedSamples: SampledPastReview[] = [];
+    const pastSamples: SampledPastReview[] = [];
     try {
       const proj = await adapter.getProject(cand.program, cand.id);
       const rec = proj.recorded;
-      if (!rec) return null;
-      if (opts.mineOnly && !rec.madeByViewer) return null;
-
-      const sample: SampledPastReview = {
-        source: "ari",
-        id: `${cand.program}/${cand.id}`,
-        projectTitle: proj.ship.title,
-        decision: rec.decision,
-        approvedHours: Math.round((rec.approvedSeconds / 3600) * 100) / 100,
-        trackedHours: Math.round((proj.hours.hackatimeSeconds / 3600) * 100) / 100,
-        justification: rec.audit.trim(),
-        technicalFeatures: rec.technicalFeatures.trim() || null,
-        makerNote: rec.note.trim(),
-        deflationReason: rec.deflationReason.trim() || null,
-        reviewedAt: rec.decidedAt,
-      };
-      if (!sample.justification && !sample.makerNote && !sample.technicalFeatures) {
-        return null;
+      if (rec && !isSystemReviewer(rec.reviewerName) && (!opts.mineOnly || rec.madeByViewer)) {
+        const sample: SampledPastReview = {
+          source: "ari",
+          id: `${cand.program}/${cand.id}`,
+          projectTitle: proj.ship.title,
+          decision: rec.decision,
+          approvedHours: Math.round((rec.approvedSeconds / 3600) * 100) / 100,
+          trackedHours: Math.round((proj.hours.hackatimeSeconds / 3600) * 100) / 100,
+          justification: rec.audit.trim(),
+          technicalFeatures: rec.technicalFeatures.trim() || null,
+          makerNote: rec.note.trim(),
+          deflationReason: rec.deflationReason.trim() || null,
+          reviewedAt: rec.decidedAt,
+        };
+        if (sample.justification || sample.makerNote || sample.technicalFeatures) {
+          recordedSamples.push(sample);
+        }
       }
-      return sample;
+
+      // Also harvest earlier changes/rejected verdicts from pastReviews on resubmitted ships.
+      for (const pr of proj.pastReviews ?? []) {
+        if (pr.decision !== "changes" && pr.decision !== "rejected") continue;
+        if (isSystemReviewer(pr.reviewerName)) continue;
+        if (rec && pr.reviewId === rec.reviewId) continue;
+
+        if (opts.mineOnly) {
+          const slackMatch = Boolean(targetSlackId && pr.reviewerSlackId === targetSlackId);
+          const nameMatch = Boolean(
+            targetName && pr.reviewerName.trim().toLowerCase() === targetName,
+          );
+          if (!slackMatch && !nameMatch) continue;
+        }
+
+        const sample: SampledPastReview = {
+          source: "ari",
+          id: `${cand.program}/${cand.id}#${pr.reviewId}`,
+          projectTitle: proj.ship.title,
+          decision: pr.decision,
+          approvedHours:
+            pr.approvedSeconds != null ? Math.round((pr.approvedSeconds / 3600) * 100) / 100 : null,
+          trackedHours: Math.round((proj.hours.hackatimeSeconds / 3600) * 100) / 100,
+          justification: (pr.audit ?? "").trim(),
+          technicalFeatures: null,
+          makerNote: (pr.note ?? "").trim(),
+          deflationReason: null,
+          reviewedAt: pr.createdAt,
+        };
+        if (sample.justification || sample.makerNote) {
+          pastSamples.push(sample);
+        }
+      }
     } catch {
-      return null;
+      // Ignore individual project fetch errors.
     }
+    return { recordedSamples, pastSamples };
   });
 
-  return fetched.filter((x): x is SampledPastReview => x !== null);
+  const seenSampleIds = new Set<string>();
+  const seenPastReviewIds = new Set<string>();
+  const approvedSamples: SampledPastReview[] = [];
+  const recordedNonApprovedSamples: SampledPastReview[] = [];
+  const pastNonApprovedSamples: SampledPastReview[] = [];
+
+  for (const group of fetchedGroups) {
+    for (const s of group.recordedSamples) {
+      if (seenSampleIds.has(s.id)) continue;
+      seenSampleIds.add(s.id);
+      if (s.decision === "approved") approvedSamples.push(s);
+      else recordedNonApprovedSamples.push(s);
+    }
+  }
+  for (const group of fetchedGroups) {
+    for (const s of group.pastSamples) {
+      const reviewId = s.id.split("#")[1];
+      if (reviewId && seenPastReviewIds.has(reviewId)) continue;
+      if (seenSampleIds.has(s.id)) continue;
+      if (reviewId) seenPastReviewIds.add(reviewId);
+      seenSampleIds.add(s.id);
+      pastNonApprovedSamples.push(s);
+    }
+  }
+
+  return pickBalanced(
+    approvedSamples,
+    [...recordedNonApprovedSamples, ...pastNonApprovedSamples],
+    opts.limit,
+  );
 }
 
 export async function sampleHorizonsPastReviews(
@@ -243,7 +336,14 @@ export function computeSampleStats(samples: readonly SampledPastReview[]): Style
   const changesCount = samples.filter((s) => s.decision === "changes").length;
   const rejectedCount = samples.filter((s) => s.decision === "rejected").length;
 
-  const avgJustificationWords = avgWords(samples.map((s) => s.justification));
+  const approvedJustificationAvg = avgWords(
+    samples.filter((s) => s.decision === "approved").map((s) => s.justification),
+  );
+  const avgJustificationWords =
+    approvedJustificationAvg ?? avgWords(samples.map((s) => s.justification));
+  const avgRejectionAuditWords = avgWords(
+    samples.filter((s) => s.decision !== "approved").map((s) => s.justification),
+  );
   const avgTechFeaturesWords = avgWords(
     samples
       .filter((s) => s.source === "ari" && s.technicalFeatures)
@@ -264,6 +364,7 @@ export function computeSampleStats(samples: readonly SampledPastReview[]): Style
     changesCount,
     rejectedCount,
     ...(avgJustificationWords !== undefined ? { avgJustificationWords } : {}),
+    ...(avgRejectionAuditWords !== undefined ? { avgRejectionAuditWords } : {}),
     ...(avgTechFeaturesWords !== undefined ? { avgTechFeaturesWords } : {}),
     ...(avgMakerNoteWords !== undefined ? { avgMakerNoteWords } : {}),
     ...(avgRejectMessageWords !== undefined ? { avgRejectMessageWords } : {}),

@@ -43,6 +43,11 @@ Keep \`internalNote\` purely factual and verifiable during a spot-check — do n
    - Scale justification depth to project size: thorough for high-hour projects (>8h), concise for smaller/simpler ones.
    - End explicitly stating either that **all hours were approved** OR that **X hours were deflated from Y hours** (with the reason echoed in \`draftNote\`).
 
+## Rejection & Changes Internal Notes (\`internalNote\`)
+- For \`changes\` and \`rejected\` decisions, \`internalNote\` should be **very brief and direct** — typically 2–15 words (a short phrase or single sentence like \`"ai readme"\`, \`"bad screenshot"\`, \`"does not work, error"\`, \`"slop"\`, \`"voyage double dip"\`), **not** a 7-part approval justification.
+- Only expand to 2–4 sentences when documenting nuanced or high-stakes evidence that a spot-checker or future reviewer needs (for example, cross-program double-dipping links and hour math, subtle AI-generation commit evidence, or post-deflation minimum-hour math).
+- Leave \`technicalFeatures\` empty (\`""\`) on \`changes\` and \`rejected\` recommendations unless specifically needed.
+
 ## Technical Features (\`technicalFeatures\`)
 - Write 1–2 concise, specific sentences covering concrete capabilities, architecture, and key libraries — not just listing a framework or language.
 - Good: "Canvas-based 2D platformer with custom AABB collision, tilemap loader, and localStorage ghost replays built in TypeScript."
@@ -61,6 +66,7 @@ export type ReviewSampleSource = z.infer<typeof reviewSampleSourceSchema>;
 
 export const reviewExampleKindSchema = z.enum([
   "justification",
+  "rejectionAudit",
   "technicalFeatures",
   "makerNote",
   "rejectMessage",
@@ -85,6 +91,7 @@ export const StyleSampleStatsSchema = z.object({
   changesCount: z.number().int().nonnegative(),
   rejectedCount: z.number().int().nonnegative(),
   avgJustificationWords: z.number().nonnegative().optional(),
+  avgRejectionAuditWords: z.number().nonnegative().optional(),
   avgTechFeaturesWords: z.number().nonnegative().optional(),
   avgMakerNoteWords: z.number().nonnegative().optional(),
   avgRejectMessageWords: z.number().nonnegative().optional(),
@@ -95,6 +102,7 @@ export const ReviewerStyleProfileSchema = z.object({
   overallSummary: z.string(),
   mannerisms: z.array(z.string()),
   justificationStyle: z.string(),
+  rejectionAuditStyle: z.string().optional(),
   technicalFeaturesStyle: z.string(),
   makerNoteStyle: z.string(),
   rejectMessageStyle: z.string(),

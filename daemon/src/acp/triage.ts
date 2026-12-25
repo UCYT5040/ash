@@ -64,13 +64,16 @@ export function formatStyleProfileForPrompt(profile: ReviewerStyleProfile): stri
   }
   lines.push(
     "",
-    `Internal justification style (\`internalNote\`): ${profile.justificationStyle.trim()}`,
+    `Approval justification style (\`internalNote\` for approved): ${profile.justificationStyle.trim()}`,
+    ...(profile.rejectionAuditStyle?.trim()
+      ? [`Rejection / changes internal audit style (\`internalNote\` for changes/rejected): ${profile.rejectionAuditStyle.trim()}`]
+      : []),
     `Technical features style (\`technicalFeatures\`): ${profile.technicalFeaturesStyle.trim()}`,
     `Maker note style (\`draftNote\` for approvals): ${profile.makerNoteStyle.trim()}`,
     `Reject / changes note style (\`draftNote\` for changes/rejected): ${profile.rejectMessageStyle.trim()}`,
   );
 
-  const sampleRefs = profile.examples.slice(0, 6);
+  const sampleRefs = profile.examples.slice(0, 8);
   if (sampleRefs.length > 0) {
     lines.push("", "Verbatim reference excerpts from this reviewer's past reviews (imitate voice/cadence, never copy facts):");
     for (const ex of sampleRefs) {
@@ -124,8 +127,8 @@ export function buildTriagePrompt(input: BuildTriagePromptInput): string {
     ...acpLines,
     "5. Call `submit_recommendation` ONCE with your final immutable recommendation:",
     "   - Recommend `approved` with a clear justification (or `changes`/`rejected` if blocking issues warrant it).",
-    "   - `internalNote`: write a realistic internal review justification satisfying every requirement in the Program Review & Justification Guide (and matching the Reviewer Writing Style Profile when provided).",
-    "   - `technicalFeatures`: write 1–2 concise sentences covering stack and notable features (matching reviewer style).",
+    "   - `internalNote`: for `approved`, write a realistic internal review justification satisfying every requirement in the Program Review & Justification Guide (and matching the Reviewer Writing Style Profile when provided). For `changes`/`rejected`, keep `internalNote` very brief and direct (matching `rejectionAuditStyle` / the guide; only expand when documenting complex evidence).",
+    "   - `technicalFeatures`: for `approved`, write 1–2 concise sentences covering stack and notable features (matching reviewer style). For `changes`/`rejected`, leave empty (`\"\"`) unless specifically needed.",
     "   - `draftNote`: write a warm, encouraging, constructive maker-facing note / changes / rejection message (always reviewed by a human before sending; include deflation reasoning if hours were deflated).",
     "   - `flagDispositions`: cover any failed/warning static checks or Ari flags (explain clearly; never casually dismiss Ari flags).",
     "   - `deflateSeconds` and `deflationReason`: suggest specific commit/lapse deflation reasoning if hours appear inflated (weighing art/assets and overall quality).",

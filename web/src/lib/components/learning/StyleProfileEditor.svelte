@@ -15,6 +15,7 @@
 	let overallSummary = $state(profile?.overallSummary ?? '');
 	let mannerismsText = $state((profile?.mannerisms ?? []).join('\n'));
 	let justificationStyle = $state(profile?.justificationStyle ?? '');
+	let rejectionAuditStyle = $state(profile?.rejectionAuditStyle ?? '');
 	let technicalFeaturesStyle = $state(profile?.technicalFeaturesStyle ?? '');
 	let makerNoteStyle = $state(profile?.makerNoteStyle ?? '');
 	let rejectMessageStyle = $state(profile?.rejectMessageStyle ?? '');
@@ -32,6 +33,7 @@
 			overallSummary = profile?.overallSummary ?? '';
 			mannerismsText = (profile?.mannerisms ?? []).join('\n');
 			justificationStyle = profile?.justificationStyle ?? '';
+			rejectionAuditStyle = profile?.rejectionAuditStyle ?? '';
 			technicalFeaturesStyle = profile?.technicalFeaturesStyle ?? '';
 			makerNoteStyle = profile?.makerNoteStyle ?? '';
 			rejectMessageStyle = profile?.rejectMessageStyle ?? '';
@@ -47,6 +49,7 @@
 				.map((l) => l.trim())
 				.filter(Boolean),
 			justificationStyle,
+			...(rejectionAuditStyle.trim() ? { rejectionAuditStyle } : {}),
 			technicalFeaturesStyle,
 			makerNoteStyle,
 			rejectMessageStyle,
@@ -64,6 +67,7 @@
 
 	const kindLabels: Record<StyleExample['kind'], string> = {
 		justification: 'Justification',
+		rejectionAudit: 'Rejection Audit',
 		technicalFeatures: 'Tech Features',
 		makerNote: 'Maker Note',
 		rejectMessage: 'Reject / Changes'
@@ -153,9 +157,17 @@
 					{#if profile.stats.horizonsCount > 0}
 						<span class="badge preset-tonal-surface">{profile.stats.horizonsCount} Horizons</span>
 					{/if}
+					<span class="badge preset-tonal-surface">
+						{profile.stats.approvedCount} approved · {profile.stats.changesCount} changes · {profile.stats.rejectedCount} rejected
+					</span>
 					{#if profile.stats.avgJustificationWords !== undefined}
 						<span class="badge preset-tonal-surface">
 							~{Math.round(profile.stats.avgJustificationWords)} words/justification
+						</span>
+					{/if}
+					{#if profile.stats.avgRejectionAuditWords !== undefined}
+						<span class="badge preset-tonal-surface">
+							~{Math.round(profile.stats.avgRejectionAuditWords)} words/reject audit
 						</span>
 					{/if}
 				{/if}
@@ -188,6 +200,18 @@
 
 					<label class="label space-y-1.5">
 						<span class="label-text text-sm font-medium">
+							Rejection & changes internal note style
+						</span>
+						<textarea
+							rows="3"
+							class="textarea text-sm"
+							placeholder="Ultra-brief shorthand like 'bad screenshot', 'ai readme', or 'slop :/'"
+							bind:value={rejectionAuditStyle}
+						></textarea>
+					</label>
+
+					<label class="label space-y-1.5">
+						<span class="label-text text-sm font-medium">
 							Technical features style (Ari only)
 						</span>
 						<textarea rows="3" class="textarea text-sm" bind:value={technicalFeaturesStyle}></textarea>
@@ -198,7 +222,7 @@
 						<textarea rows="3" class="textarea text-sm" bind:value={makerNoteStyle}></textarea>
 					</label>
 
-					<label class="label space-y-1.5">
+					<label class="label space-y-1.5 sm:col-span-2">
 						<span class="label-text text-sm font-medium">Reject & changes message style</span>
 						<textarea rows="3" class="textarea text-sm" bind:value={rejectMessageStyle}></textarea>
 					</label>
