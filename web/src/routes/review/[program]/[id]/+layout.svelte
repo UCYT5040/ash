@@ -14,10 +14,11 @@
 	} from '@lucide/svelte';
 	import { Navigation } from '@skeletonlabs/skeleton-svelte';
 	import { enhance } from '$app/forms';
+	import { invalidateAll } from '$app/navigation';
 	import { page } from '$app/state';
 	import SidebarShell from '#lib/components/SidebarShell.svelte';
 	import { summarizeFeedbackAndChanges } from '#lib/feedback';
-	import { formatHours } from '#lib/queue';
+	import { formatHours, isAriProjectDecided, isReviewSentForLatest } from '#lib/queue';
 	import { ReviewState, setReviewContext } from '#lib/review-context.svelte';
 	import type { LayoutProps } from './$types';
 
@@ -115,6 +116,45 @@
 			dot: null as string | null
 		}
 	]);
+
+	let lastAutoReconciledKey = $state('');
+
+	$effect(() => {
+		const proj = review.project;
+		if (!proj || !isAriProjectDecided(proj)) return;
+		if (isReviewSentForLatest(data.snapshot.latestHumanReview, effectiveRec)) return;
+		const reconcileKey = `${data.programSlug}:${data.projectId}:${effectiveRec?.recommendationId ?? 'none'}`;
+		if (lastAutoReconciledKey === reconcileKey) return;
+		lastAutoReconciledKey = reconcileKey;
+
+		const fd = new FormData();
+		fd.set('source', 'auto_reconcile');
+		fd.set('projectTitle', proj.ship.title);
+		if (proj.recorded?.decision) {
+			fd.set('decision', proj.recorded.decision);
+		} else if (
+			proj.ship.status === 'approved' ||
+			proj.ship.status === 'changes' ||
+			proj.ship.status === 'rejected'
+		) {
+			fd.set('decision', proj.ship.status);
+		}
+		if (proj.recorded?.decidedAt) {
+			fd.set('decidedAt', proj.recorded.decidedAt);
+		}
+
+		void fetch(`${basePath}/decision?/markSubmitted`, {
+			method: 'POST',
+			body: fd,
+			headers: { 'x-sveltekit-action': 'true' }
+		})
+			.then((res) => {
+				if (res.ok) return invalidateAll();
+			})
+			.catch(() => {
+				// Best-effort sync
+			});
+	});
 
 	onMount(() => {
 		void review.connectAndLoad(data.daemonLinks, data.programSlug, data.projectId);

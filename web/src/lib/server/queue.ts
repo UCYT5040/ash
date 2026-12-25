@@ -1,4 +1,5 @@
 import { eq } from 'drizzle-orm';
+import { isReviewSentForLatest } from '../queue';
 import type { CoordinatorDb } from './db';
 import {
 	acpSessions,
@@ -269,8 +270,9 @@ export function loadQueueServerData(
 
 	const coordinatorItems: CoordinatorQueueItem[] = [];
 	for (const item of itemsMap.values()) {
+		const sentForLatest = isReviewSentForLatest(item.humanReview, item.recommendation);
 		item.isMyTriage = Boolean(
-			item.lease?.isMine || (item.recommendation?.isMine && item.humanReview?.status !== 'sent')
+			item.lease?.isMine || (item.recommendation?.isMine && !sentForLatest)
 		);
 		coordinatorItems.push(item);
 	}

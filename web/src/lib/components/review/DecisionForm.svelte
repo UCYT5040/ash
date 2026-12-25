@@ -10,6 +10,7 @@
 	} from '@ash/shared';
 	import {
 		Bot,
+		CheckCheck,
 		CheckCircle2,
 		Copy,
 		ExternalLink,
@@ -18,13 +19,15 @@
 		Save,
 		Send,
 		ShieldAlert,
+		Undo2,
 		XCircle,
 		AlertTriangle
 	} from '@lucide/svelte';
 	import { enhance } from '$app/forms';
-	import { invalidateAll } from '$app/navigation';
+	import { goto, invalidateAll } from '$app/navigation';
 	import OptionCard from '#lib/components/OptionCard.svelte';
 	import StageCard from '#lib/components/daemon/StageCard.svelte';
+	import { isAriProjectDecided, isReviewSentForLatest } from '#lib/queue';
 	import { toaster } from '#lib/toaster';
 
 	interface Props {
@@ -118,7 +121,12 @@
 	);
 	let saving = $state(false);
 	let sendingToAri = $state(false);
+	let markingSubmitted = $state(false);
+	let reopening = $state(false);
 	let dirty = $state(false);
+
+	const isMarkedSubmitted = $derived(isReviewSentForLatest(humanReview, recommendation));
+	const isAriDecided = $derived(Boolean(project && isAriProjectDecided(project)));
 	let hasUnappliedUpdate = $state(false);
 	let formEl = $state<HTMLFormElement | null>(null);
 	let saveMessage = $state<string | null>(null);
@@ -301,9 +309,111 @@
 			sendingToAri = false;
 		}
 	}
+
+	async function markSubmitted() {
+		if (markingSubmitted || saving || sendingToAri) return;
+		markingSubmitted = true;
+		saveMessage = null;
+		try {
+			if (dirty && formEl) {
+				await fetch('?/saveDraft', {
+					method: 'POST',
+					body: new FormData(formEl),
+					headers: { accept: 'application/json' }
+				}).catch(() => {});
+			}
+			const fd = new FormData();
+			fd.set('decision', decision);
+			fd.set('source', 'manual');
+			if (recommendation?.recommendationId) {
+				fd.set('recommendationId', recommendation.recommendationId);
+			}
+			if (project?.ship.title) {
+				fd.set('projectTitle', project.ship.title);
+			}
+			const res = await fetch('?/markSubmitted', {
+				method: 'POST',
+				body: fd,
+				headers: { 'x-sveltekit-action': 'true' }
+			});
+			if (!res.ok) {
+				toaster.error({ title: 'Could not mark review as submitted' });
+				return;
+			}
+			dirty = false;
+			toaster.success({ title: 'Marked as submitted' });
+			await goto('/dashboard/queue');
+		} catch (err) {
+			toaster.error({
+				title: 'Could not mark review as submitted',
+				description: err instanceof Error ? err.message : String(err)
+			});
+		} finally {
+			markingSubmitted = false;
+		}
+	}
+
+	async function reopenDraft() {
+		if (reopening) return;
+		reopening = true;
+		try {
+			const res = await fetch('?/reopenReview', {
+				method: 'POST',
+				body: new FormData(),
+				headers: { 'x-sveltekit-action': 'true' }
+			});
+			if (!res.ok) {
+				toaster.error({ title: 'Could not reopen review draft' });
+				return;
+			}
+			await invalidateAll();
+			toaster.info({ title: 'Review reopened' });
+		} catch (err) {
+			toaster.error({
+				title: 'Could not reopen review draft',
+				description: err instanceof Error ? err.message : String(err)
+			});
+		} finally {
+			reopening = false;
+		}
+	}
 </script>
 
 <div class="space-y-6">
+	{#if isMarkedSubmitted}
+		<div
+			class="card border-success-500/30 bg-success-500/10 flex flex-wrap items-center justify-between gap-3 border px-4 py-3 text-sm"
+		>
+			<div class="flex items-center gap-2">
+				<CheckCheck class="text-success-500 h-4 w-4 shrink-0" />
+				<span>
+					{#if isAriDecided}
+						Submitted in Ari — this review has been synced and removed from your active queue.
+					{:else}
+						Marked as submitted in ASH.
+					{/if}
+				</span>
+			</div>
+			<div class="flex flex-wrap items-center gap-2">
+				{#if !isAriDecided}
+					<button
+						type="button"
+						class="btn btn-sm preset-tonal-surface"
+						disabled={reopening}
+						onclick={() => void reopenDraft()}
+					>
+						{#if reopening}
+							<LoaderCircle class="h-3.5 w-3.5 animate-spin" />
+						{:else}
+							<Undo2 class="h-3.5 w-3.5" />
+						{/if}
+						<span>Reopen draft</span>
+					</button>
+				{/if}
+				<a href="/dashboard/queue" class="btn btn-sm preset-tonal-surface">Back to Queue</a>
+			</div>
+		</div>
+	{/if}
 	{#if recommendation}
 		{@const isDeterministic = recommendation.source === 'deterministic'}
 		<StageCard
@@ -629,15 +739,32 @@
 				{/if}
 			</div>
 
-			<div class="flex items-center gap-2">
+			<div class="flex flex-wrap items-center gap-2">
 				<a href={ariUrl} target="_blank" rel="noreferrer" class="btn preset-tonal-surface">
 					<span>Open in Ari</span>
 					<ExternalLink class="h-4 w-4" />
 				</a>
+				{#if !isMarkedSubmitted}
+					<button
+						type="button"
+						class="btn preset-tonal-success"
+						disabled={markingSubmitted || saving || sendingToAri}
+						onclick={() => void markSubmitted()}
+						title="Mark this review as submitted in Ari and return to the queue"
+					>
+						{#if markingSubmitted}
+							<LoaderCircle class="h-4 w-4 animate-spin" />
+							<span>Marking...</span>
+						{:else}
+							<CheckCheck class="h-4 w-4" />
+							<span>Mark submitted</span>
+						{/if}
+					</button>
+				{/if}
 				<button
 					type="submit"
 					class="btn preset-tonal-surface"
-					disabled={saving || sendingToAri}
+					disabled={saving || sendingToAri || markingSubmitted}
 				>
 					{#if saving}
 						<LoaderCircle class="h-4 w-4 animate-spin" />
@@ -650,7 +777,7 @@
 				<button
 					type="button"
 					class="btn preset-filled-primary-500"
-					disabled={!daemonConnected || sendingToAri || saving}
+					disabled={!daemonConnected || sendingToAri || saving || markingSubmitted}
 					title={!daemonConnected
 						? 'Connect your local daemon to send drafts to Ari'
 						: 'Save draft to Ari and open it in a new tab'}

@@ -43,7 +43,9 @@ import {
 	listReviewerComments,
 	loadReviewFeedback,
 	loadReviewLayoutData,
+	markHumanReviewSubmitted,
 	recordDraftSentToAri,
+	reopenHumanReview,
 	saveHumanReviewDraft,
 	saveReviewFeedback
 } from '../src/lib/server/review';
@@ -797,6 +799,135 @@ describe('review service', () => {
 			expect(unregisterDaemon(db, 'd-me', 'u1', 'U_OTHER').ok).toBe(false);
 			expect(unregisterDaemon(db, 'd-me', 'u1', 'U_ME', now).ok).toBe(true);
 			expect(getDaemonForSettings(db, 'd-me', 'u1', 'U_ME')).toBeNull();
+		} finally {
+			sqlite.close();
+		}
+	});
+
+	test('markHumanReviewSubmitted releases claim, preserves draft, is idempotent, and reopenHumanReview restores edited', () => {
+		const { sqlite, db, now } = makeTestDb();
+		try {
+			const coordinator = new CoordinatorService(db);
+			coordinator.saveRecommendation({
+				recommendation: {
+					recommendationId: 'rec-sub-1',
+					projectId: 'proj-sub',
+					programSlug: 'prog-a',
+					commitSha: 'bbbbbbb',
+					sessionId: 'sess-sub-1',
+					createdAt: now.toISOString(),
+					decision: 'changes',
+					summary: 'Needs screenshot update',
+					draftNote: 'Please update screenshot.',
+					internalNote: 'bad screenshot',
+					technicalFeatures: '',
+					demoExpectation: 'works',
+					flagDispositions: []
+				},
+				session: {
+					sessionId: 'sess-sub-1',
+					acpSessionId: null,
+					programSlug: 'prog-a',
+					projectId: 'proj-sub',
+					ownerReviewerId: 'U_ME',
+					ownerDaemonId: 'd-me',
+					status: 'completed',
+					createdAt: now.toISOString(),
+					updatedAt: now.toISOString()
+				}
+			});
+			saveHumanReviewDraft(
+				db,
+				{
+					programSlug: 'prog-a',
+					projectId: 'proj-sub',
+					projectTitle: 'Shot Test',
+					reviewerId: 'U_ME',
+					decision: 'changes',
+					note: 'Edited note for maker.',
+					audit: 'bad screenshot',
+					recommendationId: 'rec-sub-1'
+				},
+				now
+			);
+			coordinator.claimProject(
+				{ programSlug: 'prog-a', projectId: 'proj-sub', reviewerId: 'U_ME' },
+				now
+			);
+
+			// Manual mark-submitted preserves editedDraft and releases own claim.
+			const marked = markHumanReviewSubmitted(
+				db,
+				{
+					programSlug: 'prog-a',
+					projectId: 'proj-sub',
+					reviewerId: 'U_ME',
+					source: 'manual',
+					projectTitle: 'Shot Test'
+				},
+				new Date(now.getTime() + 1_000)
+			);
+			expect(marked.alreadySubmitted).toBe(false);
+			expect(marked.review.status).toBe('sent');
+			expect(marked.review.editedDraft?.note).toBe('Edited note for maker.');
+			expect(coordinator.getAssignment('prog-a', 'proj-sub').reviewerClaim).toBeNull();
+
+			// Repeat call is idempotent (no duplicate activity log).
+			const repeat = markHumanReviewSubmitted(
+				db,
+				{
+					programSlug: 'prog-a',
+					projectId: 'proj-sub',
+					reviewerId: 'U_ME',
+					source: 'auto_reconcile'
+				},
+				new Date(now.getTime() + 2_000)
+			);
+			expect(repeat.alreadySubmitted).toBe(true);
+			const markedLogs = db
+				.select()
+				.from(schema.activityLogs)
+				.all()
+				.filter((r) => r.action === 'review.marked_submitted');
+			expect(markedLogs).toHaveLength(1);
+
+			// Reopen restores status to 'edited' and logs review.reopened.
+			const reopened = reopenHumanReview(
+				db,
+				{ programSlug: 'prog-a', projectId: 'proj-sub', reviewerId: 'U_ME' },
+				new Date(now.getTime() + 3_000)
+			);
+			expect(reopened?.status).toBe('edited');
+			expect(reopened?.editedDraft?.note).toBe('Edited note for maker.');
+
+			// Auto-reconcile force-releases a claim held by another reviewer.
+			coordinator.claimProject(
+				{ programSlug: 'prog-a', projectId: 'proj-sub', reviewerId: 'U_OTHER' },
+				new Date(now.getTime() + 4_000)
+			);
+			const autoRes = markHumanReviewSubmitted(
+				db,
+				{
+					programSlug: 'prog-a',
+					projectId: 'proj-sub',
+					reviewerId: 'U_ME',
+					decision: 'rejected',
+					source: 'auto_reconcile',
+					decidedAt: new Date(now.getTime() + 5_000).toISOString()
+				},
+				new Date(now.getTime() + 5_000)
+			);
+			expect(autoRes.review.status).toBe('sent');
+			expect(autoRes.review.finalDecision).toBe('rejected');
+			expect(coordinator.getAssignment('prog-a', 'proj-sub').reviewerClaim).toBeNull();
+
+			const actions = db
+				.select()
+				.from(schema.activityLogs)
+				.all()
+				.map((r) => r.action);
+			expect(actions).toContain('review.marked_submitted');
+			expect(actions).toContain('review.reopened');
 		} finally {
 			sqlite.close();
 		}

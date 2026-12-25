@@ -1,5 +1,38 @@
+import type { AriProject } from '@ash/shared';
 import type { AriQueueRow, DaemonJobSummary } from './daemon-client';
 import type { CoordinatorQueueItem } from './server/queue';
+
+const DECIDED_ARI_STATUSES = new Set<string>([
+	'approved',
+	'changes',
+	'rejected',
+	'reverted',
+	'withdrawn'
+]);
+
+/**
+ * True when the human review is marked sent for the latest recommendation
+ * (returns false if a newer reship recommendation arrived after `sent`).
+ */
+export function isReviewSentForLatest(
+	humanReview: { status: string; updatedAt: string } | null | undefined,
+	recommendation: { createdAt: string } | null | undefined
+): boolean {
+	if (!humanReview || humanReview.status !== 'sent') return false;
+	if (!recommendation) return true;
+	return humanReview.updatedAt >= recommendation.createdAt;
+}
+
+/**
+ * True when Ari reports a project as already decided or closed.
+ */
+export function isAriProjectDecided(
+	project: Pick<AriProject, 'state' | 'ship'>
+): boolean {
+	return Boolean(
+		project.state.decided || project.state.closed || DECIDED_ARI_STATUSES.has(project.ship.status)
+	);
+}
 
 export type QueueViewTab = 'my-holds' | 'my-triage' | 'ready' | 'untriaged' | 'all';
 export type QueueSortOption = 'triage-ready' | 'oldest' | 'hours';
@@ -104,7 +137,11 @@ export function mergeQueueItems(input: {
 			const isMyAriHold = Boolean(row.claim?.mine);
 			const isOtherAriHold = Boolean(row.claim && !row.claim.mine);
 			const isTriaging = Boolean(activeJob || coord?.lease);
-			const hasRec = Boolean(coord?.recommendation && coord.humanReview?.status !== 'sent');
+			const sentForLatest = isReviewSentForLatest(
+				coord?.humanReview ?? null,
+				coord?.recommendation ?? null
+			);
+			const hasRec = Boolean(coord?.recommendation && !sentForLatest);
 			const triageState: MergedQueueItem['triageState'] = isTriaging
 				? 'triaging'
 				: hasRec
@@ -144,7 +181,7 @@ export function mergeQueueItems(input: {
 	for (const coord of input.coordinatorItems) {
 		const k = keyOf(coord.programSlug, coord.projectId);
 		if (seenKeys.has(k)) continue;
-		if (coord.humanReview?.status === 'sent') continue;
+		if (isReviewSentForLatest(coord.humanReview, coord.recommendation)) continue;
 		const activeJob = activeJobMap.get(k) ?? null;
 		if (!coord.isMyTriage && !coord.lease && !activeJob) continue;
 

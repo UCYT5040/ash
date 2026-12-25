@@ -12,6 +12,7 @@
 		checkDaemonHealth,
 		DaemonClientError,
 		getAriPrograms,
+		getAriProject,
 		getAriQueue,
 		getDaemonStatus,
 		listDaemonJobs,
@@ -23,6 +24,8 @@
 	import {
 		countQueueTabs,
 		filterAndSortQueueItems,
+		isAriProjectDecided,
+		isReviewSentForLatest,
 		mergeQueueItems,
 		resolveDefaultViewTab,
 		type LiveAriProgramBatch,
@@ -94,6 +97,8 @@
 	let programState = $state<Record<string, ProgramPaginationState>>({});
 	let localProgramNames = $state<Record<string, string>>({});
 	let startingKeys = $state<Record<string, boolean>>({});
+	let markingKeys = $state<Record<string, boolean>>({});
+	const reconcileCheckedKeys = new Set<string>();
 	let showJobsPanel = $state(false);
 	let queueError = $state<string | null>(null);
 
@@ -254,8 +259,149 @@
 		return { rows: collected, total, pagesLoaded, ariBaseUrl };
 	}
 
-	async function refreshLiveQueue(conn: ActiveDaemonConnection | null = daemon) {
+	async function reconcileMissingCoordinatorItems(
+		conn: ActiveDaemonConnection,
+		loadedState: Record<string, ProgramPaginationState>
+	) {
+		const loadedPrograms = new Set(Object.keys(loadedState));
+		if (loadedPrograms.size === 0) return;
+
+		const liveKeys = new Set<string>();
+		for (const [slug, st] of Object.entries(loadedState)) {
+			for (const row of st.rows) liveKeys.add(`${slug}\0${row.id}`);
+		}
+		const activeJobKeys = new Set<string>();
+		for (const j of jobs) {
+			if (j.status === 'queued' || j.status === 'running') {
+				activeJobKeys.add(`${j.programSlug}\0${j.projectId}`);
+			}
+		}
+
+		const candidates = data.coordinatorItems
+			.filter((c) => {
+				const key = `${c.programSlug}\0${c.projectId}`;
+				if (!loadedPrograms.has(c.programSlug)) return false;
+				if (liveKeys.has(key)) return false;
+				if (activeJobKeys.has(key)) return false;
+				if (reconcileCheckedKeys.has(key)) return false;
+				if (isReviewSentForLatest(c.humanReview, c.recommendation)) return false;
+				return Boolean(c.isMyTriage || c.lease || c.claim?.isMine);
+			})
+			.slice(0, 15);
+
+		if (candidates.length === 0) return;
+		for (const c of candidates) {
+			reconcileCheckedKeys.add(`${c.programSlug}\0${c.projectId}`);
+		}
+
+		const decidedItems: Array<{
+			programSlug: string;
+			projectId: string;
+			decision?: 'approved' | 'changes' | 'rejected';
+			decidedAt?: string | null;
+			projectTitle?: string | null;
+			source: 'auto_reconcile';
+		}> = [];
+
+		let cursor = 0;
+		const workers = Array.from({ length: Math.min(4, candidates.length) }, async () => {
+			while (true) {
+				const idx = cursor++;
+				if (idx >= candidates.length) break;
+				const c = candidates[idx]!;
+				try {
+					const res = await getAriProject(
+						conn.daemonUrl,
+						conn.daemonToken,
+						c.programSlug,
+						c.projectId
+					);
+					const proj = res.project;
+					if (!isAriProjectDecided(proj)) continue;
+					const statusDec =
+						proj.ship.status === 'approved' ||
+						proj.ship.status === 'changes' ||
+						proj.ship.status === 'rejected'
+							? proj.ship.status
+							: undefined;
+					decidedItems.push({
+						programSlug: c.programSlug,
+						projectId: c.projectId,
+						decision: proj.recorded?.decision ?? statusDec,
+						decidedAt: proj.recorded?.decidedAt ?? null,
+						projectTitle: proj.ship.title,
+						source: 'auto_reconcile'
+					});
+				} catch {
+					// Skip unreachable items silently.
+				}
+			}
+		});
+		await Promise.all(workers);
+
+		if (decidedItems.length === 0) return;
+		try {
+			const fd = new FormData();
+			fd.set('itemsJson', JSON.stringify(decidedItems));
+			const res = await fetch('?/reconcileSubmitted', {
+				method: 'POST',
+				body: fd,
+				headers: { 'x-sveltekit-action': 'true' }
+			});
+			if (res.ok) {
+				await invalidateAll();
+				toaster.info({
+					title: `Synced ${decidedItems.length} submitted review${decidedItems.length === 1 ? '' : 's'} from Ari`
+				});
+			}
+		} catch {
+			// Best-effort sync.
+		}
+	}
+
+	async function handleMarkSubmitted(item: MergedQueueItem) {
+		const key = `${item.programSlug}:${item.projectId}`;
+		markingKeys = { ...markingKeys, [key]: true };
+		try {
+			const fd = new FormData();
+			fd.set(
+				'itemsJson',
+				JSON.stringify([
+					{
+						programSlug: item.programSlug,
+						projectId: item.projectId,
+						decision: item.coordinator?.recommendation?.decision,
+						projectTitle: item.title,
+						source: 'manual'
+					}
+				])
+			);
+			const res = await fetch('?/reconcileSubmitted', {
+				method: 'POST',
+				body: fd,
+				headers: { 'x-sveltekit-action': 'true' }
+			});
+			if (!res.ok) {
+				toaster.error({ title: 'Could not mark review as submitted' });
+				return;
+			}
+			await invalidateAll();
+			toaster.success({ title: 'Marked as submitted' });
+		} catch (err) {
+			toaster.error({
+				title: 'Could not mark review as submitted',
+				description: err instanceof Error ? err.message : String(err)
+			});
+		} finally {
+			const next = { ...markingKeys };
+			delete next[key];
+			markingKeys = next;
+		}
+	}
+
+	async function refreshLiveQueue(conn: ActiveDaemonConnection | null = daemon, clearReconcile = false) {
 		if (!conn) return;
+		if (clearReconcile) reconcileCheckedKeys.clear();
 		loadingQueue = true;
 		queueError = null;
 		try {
@@ -287,6 +433,7 @@
 			}
 			programState = nextState;
 			applySmartDefault();
+			void reconcileMissingCoordinatorItems(conn, nextState);
 		} catch (err) {
 			queueError =
 				err instanceof DaemonClientError
@@ -499,7 +646,7 @@
 		hasRegisteredDaemons={data.hasRegisteredDaemons}
 		hasSavedLinks={data.daemonLinks.length > 0}
 		onRetry={() => void connectAndLoad()}
-		onRefresh={() => void refreshLiveQueue()}
+		onRefresh={() => void refreshLiveQueue(daemon, true)}
 		onConnected={() => void connectAndLoad()}
 	/>
 
@@ -579,7 +726,9 @@
 					{item}
 					canTriage={Boolean(daemon)}
 					triageStarting={Boolean(startingKeys[`${item.programSlug}:${item.projectId}`])}
+					markingSubmitted={Boolean(markingKeys[`${item.programSlug}:${item.projectId}`])}
 					onTriage={(row) => void handleTriage(row)}
+					onMarkSubmitted={(row) => void handleMarkSubmitted(row)}
 				/>
 			{/each}
 		</div>

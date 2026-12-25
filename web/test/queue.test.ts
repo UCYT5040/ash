@@ -3,6 +3,8 @@ import { describe, expect, test } from 'bun:test';
 import { drizzle } from 'drizzle-orm/bun-sqlite';
 import {
 	filterAndSortQueueItems,
+	isAriProjectDecided,
+	isReviewSentForLatest,
 	mergeQueueItems,
 	resolveDefaultViewTab,
 	type LiveAriProgramBatch
@@ -380,5 +382,97 @@ describe('user daemon links and coordinator queue loader', () => {
 		} finally {
 			sqlite.close();
 		}
+	});
+
+	test('isReviewSentForLatest, isAriProjectDecided, and reshipment visibility', () => {
+		expect(
+			isReviewSentForLatest(
+				{ status: 'sent', updatedAt: '2026-12-25T10:00:00.000Z' },
+				{ createdAt: '2026-12-25T09:00:00.000Z' }
+			)
+		).toBe(true);
+		expect(
+			isReviewSentForLatest(
+				{ status: 'sent', updatedAt: '2026-12-25T09:00:00.000Z' },
+				{ createdAt: '2026-12-25T10:00:00.000Z' }
+			)
+		).toBe(false);
+		expect(
+			isReviewSentForLatest(
+				{ status: 'edited', updatedAt: '2026-12-25T10:00:00.000Z' },
+				{ createdAt: '2026-12-25T09:00:00.000Z' }
+			)
+		).toBe(false);
+
+		expect(
+			isAriProjectDecided({
+				state: { decided: false, closed: false } as any,
+				ship: { status: 'pending' } as any
+			})
+		).toBe(false);
+		expect(
+			isAriProjectDecided({
+				state: { decided: true, closed: false } as any,
+				ship: { status: 'pending' } as any
+			})
+		).toBe(true);
+		expect(
+			isAriProjectDecided({
+				state: { decided: false, closed: false } as any,
+				ship: { status: 'changes' } as any
+			})
+		).toBe(true);
+
+		const reshipped = mergeQueueItems({
+			liveBatches: [],
+			coordinatorItems: [
+				makeCoordItem({
+					projectId: 'p-reship',
+					title: 'Reshipped App',
+					isMyTriage: true,
+					recommendation: {
+						recommendationId: 'r-new',
+						decision: 'approved',
+						confidence: 0.9,
+						summary: 'New pass after changes',
+						demoExpectation: 'works',
+						createdAt: '2026-12-25T12:00:00.000Z',
+						ownerReviewerId: 'U_ME',
+						ownerName: 'Jeremiah',
+						isMine: true
+					},
+					humanReview: {
+						status: 'sent',
+						finalDecision: 'changes',
+						updatedAt: '2026-12-25T10:00:00.000Z'
+					}
+				}),
+				makeCoordItem({
+					projectId: 'p-done',
+					title: 'Completed App',
+					isMyTriage: true,
+					recommendation: {
+						recommendationId: 'r-old',
+						decision: 'approved',
+						confidence: 0.9,
+						summary: 'Approved',
+						demoExpectation: 'works',
+						createdAt: '2026-12-25T09:00:00.000Z',
+						ownerReviewerId: 'U_ME',
+						ownerName: 'Jeremiah',
+						isMine: true
+					},
+					humanReview: {
+						status: 'sent',
+						finalDecision: 'approved',
+						updatedAt: '2026-12-25T10:00:00.000Z'
+					}
+				})
+			],
+			jobs: [],
+			programNames: { 'prog-a': 'Program Alpha' }
+		});
+		expect(reshipped.map((i) => i.projectId)).toEqual(['p-reship']);
+		expect(reshipped[0]?.triageState).toBe('ready');
 	});
 });

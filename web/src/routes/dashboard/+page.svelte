@@ -55,7 +55,9 @@
 	}
 
 	function actionTone(action: string): string {
-		if (action === 'draft.sent_to_ari') return 'preset-tonal-success';
+		if (action === 'draft.sent_to_ari' || action === 'review.marked_submitted') {
+			return 'preset-tonal-success';
+		}
 		if (action === 'draft.saved' || action === 'draft.edited') return 'preset-tonal-primary';
 		if (action === 'cache.cleared' || action === 'daemon.unregistered') return 'preset-tonal-warning';
 		return 'preset-tonal-surface';

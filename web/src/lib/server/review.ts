@@ -410,6 +410,127 @@ export function recordDraftSentToAri(
 	);
 }
 
+export function markHumanReviewSubmitted(
+	db: CoordinatorDb,
+	input: {
+		programSlug: string;
+		projectId: string;
+		reviewerId: string;
+		decision?: RecommendationDecision;
+		source: 'manual' | 'auto_reconcile';
+		projectTitle?: string | null;
+		decidedAt?: string | null;
+		recommendationId?: string;
+	},
+	now: Date = new Date()
+): { review: HumanReview; alreadySubmitted: boolean } {
+	const coordinator = new CoordinatorService(db);
+	const snapshot = coordinator.getProjectSnapshot(input.programSlug, input.projectId);
+
+	try {
+		coordinator.releaseClaim(
+			input.programSlug,
+			input.projectId,
+			input.reviewerId,
+			input.source === 'auto_reconcile'
+		);
+	} catch {
+		// Ignore 409 if manual mark-submitted runs on a claim held by someone else.
+	}
+
+	const priorHuman = snapshot.latestHumanReview;
+	const latestRec = snapshot.latestRecommendation;
+	if (
+		priorHuman &&
+		priorHuman.status === 'sent' &&
+		(!latestRec || priorHuman.updatedAt >= latestRec.createdAt)
+	) {
+		return { review: priorHuman, alreadySubmitted: true };
+	}
+
+	const recommendationId =
+		input.recommendationId?.trim() ||
+		latestRec?.recommendationId ||
+		priorHuman?.recommendationId ||
+		`manual-${input.projectId}`;
+	const finalDecision: RecommendationDecision =
+		input.decision ?? priorHuman?.finalDecision ?? latestRec?.decision ?? 'approved';
+
+	const review: HumanReview = {
+		recommendationId,
+		projectId: input.projectId,
+		programSlug: input.programSlug,
+		reviewerId: input.reviewerId,
+		status: 'sent',
+		updatedAt: now.toISOString(),
+		finalDecision,
+		...(priorHuman?.editedDraft ? { editedDraft: priorHuman.editedDraft } : {})
+	};
+
+	const saved = coordinator.upsertHumanReview(review);
+
+	logActivity(
+		db,
+		{
+			reviewerId: input.reviewerId,
+			action: 'review.marked_submitted',
+			targetType: 'human_review',
+			targetId: recommendationId,
+			programSlug: input.programSlug,
+			projectId: input.projectId,
+			details: {
+				source: input.source,
+				decision: finalDecision,
+				recommendationId,
+				projectTitle: input.projectTitle ?? null,
+				decidedAt: input.decidedAt ?? null
+			}
+		},
+		now
+	);
+
+	return { review: saved, alreadySubmitted: false };
+}
+
+export function reopenHumanReview(
+	db: CoordinatorDb,
+	input: {
+		programSlug: string;
+		projectId: string;
+		reviewerId: string;
+	},
+	now: Date = new Date()
+): HumanReview | null {
+	const coordinator = new CoordinatorService(db);
+	const snapshot = coordinator.getProjectSnapshot(input.programSlug, input.projectId);
+	const priorHuman = snapshot.latestHumanReview;
+	if (!priorHuman || priorHuman.status !== 'sent') {
+		return priorHuman ?? null;
+	}
+
+	const review: HumanReview = {
+		...priorHuman,
+		status: 'edited',
+		updatedAt: now.toISOString()
+	};
+	const saved = coordinator.upsertHumanReview(review);
+
+	logActivity(
+		db,
+		{
+			reviewerId: input.reviewerId,
+			action: 'review.reopened',
+			targetType: 'human_review',
+			targetId: review.recommendationId,
+			programSlug: input.programSlug,
+			projectId: input.projectId
+		},
+		now
+	);
+
+	return saved;
+}
+
 export function listReviewerComments(
 	db: CoordinatorDb,
 	programSlug: string,

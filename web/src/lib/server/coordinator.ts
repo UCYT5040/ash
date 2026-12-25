@@ -585,7 +585,12 @@ export class CoordinatorService {
 		return outcome;
 	}
 
-	releaseClaim(programSlug: string, projectId: string, reviewerId: string): boolean {
+	releaseClaim(
+		programSlug: string,
+		projectId: string,
+		reviewerId: string,
+		force = false
+	): boolean {
 		const deleted = this.db.transaction(() => {
 			const row = this.db
 				.select()
@@ -596,7 +601,7 @@ export class CoordinatorService {
 				.get();
 
 			if (!row) return false;
-			if (row.reviewerId !== reviewerId) {
+			if (!force && row.reviewerId !== reviewerId) {
 				throw new CoordinatorError(
 					409,
 					`Claim is held by "${row.reviewerId}", not "${reviewerId}".`

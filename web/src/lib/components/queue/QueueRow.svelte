@@ -1,6 +1,7 @@
 <script lang="ts">
 	import {
 		Bot,
+		CheckCheck,
 		Clock,
 		ExternalLink,
 		LoaderCircle,
@@ -14,10 +15,19 @@
 		item: MergedQueueItem;
 		canTriage: boolean;
 		triageStarting?: boolean;
+		markingSubmitted?: boolean;
 		onTriage: (item: MergedQueueItem) => void;
+		onMarkSubmitted?: (item: MergedQueueItem) => void;
 	}
 
-	let { item, canTriage, triageStarting = false, onTriage }: Props = $props();
+	let {
+		item,
+		canTriage,
+		triageStarting = false,
+		markingSubmitted = false,
+		onTriage,
+		onMarkSubmitted
+	}: Props = $props();
 
 	const rec = $derived(item.coordinator?.recommendation ?? null);
 	const recBadge = $derived.by(() => {
@@ -109,6 +119,23 @@
 		</span>
 
 		<div class="flex items-center gap-1.5">
+			{#if !item.inLiveAriQueue && onMarkSubmitted}
+				<button
+					type="button"
+					class="btn btn-sm preset-tonal-success"
+					disabled={markingSubmitted}
+					onclick={() => onMarkSubmitted(item)}
+					title="Mark this review as submitted and remove it from your queue"
+				>
+					{#if markingSubmitted}
+						<LoaderCircle class="h-3.5 w-3.5 animate-spin" />
+					{:else}
+						<CheckCheck class="h-3.5 w-3.5" />
+					{/if}
+					<span>Mark submitted</span>
+				</button>
+			{/if}
+
 			<button
 				type="button"
 				class="btn btn-sm preset-tonal-surface"
