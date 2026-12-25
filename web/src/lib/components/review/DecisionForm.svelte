@@ -55,26 +55,61 @@
 	}
 
 	function pickInitialNote(): string {
-		if (humanReview?.editedDraft?.note !== undefined) return humanReview.editedDraft.note;
-		if (project?.draft?.note !== undefined) return project.draft.note;
+		if (humanReview?.editedDraft?.note !== undefined) {
+			if (humanReview.editedDraft.note.trim() || !recommendation?.draftNote) {
+				return humanReview.editedDraft.note;
+			}
+		}
+		if (project?.draft?.note !== undefined) {
+			if (project.draft.note.trim() || !recommendation?.draftNote) {
+				return project.draft.note;
+			}
+		}
 		if (recommendation?.draftNote !== undefined) return recommendation.draftNote;
 		return '';
 	}
 
 	function pickInitialAudit(): string {
-		if (humanReview?.editedDraft?.audit !== undefined) return humanReview.editedDraft.audit;
-		if (project?.draft?.audit !== undefined) return project.draft.audit;
+		if (humanReview?.editedDraft?.audit !== undefined) {
+			if (humanReview.editedDraft.audit.trim() || !recommendation?.internalNote) {
+				return humanReview.editedDraft.audit;
+			}
+		}
+		if (project?.draft?.audit !== undefined) {
+			if (project.draft.audit.trim() || !recommendation?.internalNote) {
+				return project.draft.audit;
+			}
+		}
 		if (recommendation?.internalNote !== undefined) return recommendation.internalNote;
 		return '';
 	}
 
 	function pickInitialFeatures(): string {
 		if (humanReview?.editedDraft?.technicalFeatures !== undefined) {
-			return humanReview.editedDraft.technicalFeatures;
+			if (
+				humanReview.editedDraft.technicalFeatures.trim() ||
+				!recommendation?.technicalFeatures
+			) {
+				return humanReview.editedDraft.technicalFeatures;
+			}
 		}
-		if (project?.draft?.technicalFeatures !== undefined) return project.draft.technicalFeatures;
+		if (project?.draft?.technicalFeatures !== undefined) {
+			if (project.draft.technicalFeatures.trim() || !recommendation?.technicalFeatures) {
+				return project.draft.technicalFeatures;
+			}
+		}
 		if (recommendation?.technicalFeatures !== undefined) return recommendation.technicalFeatures;
 		return '';
+	}
+
+	function pickInitialChecks(): boolean[] {
+		if (humanReview?.editedDraft?.checks) return [...humanReview.editedDraft.checks];
+		const ariChecks = project?.draft?.checks;
+		const recChecks = recommendation?.checks;
+		if (ariChecks && (ariChecks.some(Boolean) || !recChecks?.some(Boolean))) {
+			return [...ariChecks];
+		}
+		return recChecks ? [...recChecks] : [];
 	}
 
 	function pickInitialDeflateSecondsRaw(): number | null {
@@ -113,12 +148,7 @@
 	let initialDeflateSeconds = $state<number | null>(pickInitialDeflateSecondsRaw());
 	let deflateTouched = $state(false);
 	let deflationReason = $state(pickInitialDeflationReason());
-	let checklistState = $state<boolean[]>(
-		humanReview?.editedDraft?.checks ??
-			project?.draft?.checks ??
-			recommendation?.checks ??
-			[]
-	);
+	let checklistState = $state<boolean[]>(pickInitialChecks());
 	let saving = $state(false);
 	let sendingToAri = $state(false);
 	let markingSubmitted = $state(false);
@@ -147,12 +177,7 @@
 		initialDeflateSeconds = pickInitialDeflateSecondsRaw();
 		deflateTouched = false;
 		deflationReason = pickInitialDeflationReason();
-		checklistState = [
-			...(humanReview?.editedDraft?.checks ??
-				project?.draft?.checks ??
-				recommendation?.checks ??
-				[])
-		];
+		checklistState = pickInitialChecks();
 		dirty = false;
 		hasUnappliedUpdate = false;
 		lastSyncedSignature = computeSourceSignature();
@@ -171,12 +196,7 @@
 			initialDeflateSeconds = pickInitialDeflateSecondsRaw();
 			deflateTouched = false;
 			deflationReason = pickInitialDeflationReason();
-			checklistState = [
-				...(humanReview?.editedDraft?.checks ??
-					project?.draft?.checks ??
-					recommendation?.checks ??
-					[])
-			];
+			checklistState = pickInitialChecks();
 			hasUnappliedUpdate = false;
 		} else {
 			hasUnappliedUpdate = true;
