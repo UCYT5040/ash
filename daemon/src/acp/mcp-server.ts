@@ -43,7 +43,10 @@ export interface AshMcpServerDeps {
   auditStore: AuditStore;
   acpStore: AcpStore;
   browserScriptStore: BrowserScriptStore;
-  coordinatorClient?: Pick<CoordinatorClient, "createGlobalCheckReport"> | null;
+  coordinatorClient?: Pick<
+    CoordinatorClient,
+    "createGlobalCheckReport" | "listReviewerComments"
+  > | null;
   version?: string;
 }
 
@@ -115,6 +118,11 @@ export function createAshMcpServer(deps: AshMcpServerDeps): McpServer {
         ...spec,
         result: recordedAcpChecks.get(spec.id) ?? null,
       }));
+      const reviewerComments = deps.coordinatorClient
+        ? await deps.coordinatorClient
+            .listReviewerComments(deps.programSlug, deps.projectId)
+            .catch(() => [])
+        : [];
 
       const payload = {
         programSlug: deps.programSlug,
@@ -154,6 +162,9 @@ export function createAshMcpServer(deps: AshMcpServerDeps): McpServer {
         acpChecks,
         demoRecipe: activeRecipe,
         demoRecipeGuidance: formatDemoRecipeForAcp(activeRecipe),
+        reviewerComments,
+        reviewerCommentsNote:
+          "Internal ASH reviewer-to-reviewer comments for context only; never submitted to Ari.",
         browserScripts: scripts,
         repoAvailable: Boolean(deps.repo),
         commandRunnerBackend: deps.runner?.backend ?? null,

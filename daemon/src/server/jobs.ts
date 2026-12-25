@@ -662,9 +662,12 @@ export class DaemonJobManager {
         throw new Error("ACP provider and model are not configured.");
       }
 
-      const learningContext = coord
-        ? await coord.client.getLearningContext(opts.programSlug).catch(() => null)
-        : null;
+      const [learningContext, reviewerComments] = coord
+        ? await Promise.all([
+            coord.client.getLearningContext(opts.programSlug).catch(() => null),
+            coord.client.listReviewerComments(opts.programSlug, opts.projectId).catch(() => []),
+          ])
+        : [null, []];
 
       const mcpScriptPath = fileURLToPath(new URL("../index.ts", import.meta.url));
       const ownerReviewerId =
@@ -693,6 +696,7 @@ export class DaemonJobManager {
         feedbackPrompt: opts.feedbackPrompt,
         reviewGuide: learningContext?.reviewGuide.content,
         styleProfile: learningContext?.styleProfile ?? null,
+        reviewerComments,
         deterministicRejection,
         acpStore,
         mcpScriptPath,

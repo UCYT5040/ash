@@ -543,9 +543,12 @@ export function registerTriageCommand(
         const ownerReviewerId = coordReviewerId;
         const ownerDaemonId = coordDaemonId;
 
-        const learningContext = coordClient
-          ? await coordClient.getLearningContext(target.program).catch(() => null)
-          : null;
+        const [learningContext, reviewerComments] = coordClient
+          ? await Promise.all([
+              coordClient.getLearningContext(target.program).catch(() => null),
+              coordClient.listReviewerComments(target.program, project.ship.id).catch(() => []),
+            ])
+          : [null, []];
 
         const result = await runTriage({
           provider,
@@ -565,6 +568,7 @@ export function registerTriageCommand(
           remoteHandoffTranscript,
           reviewGuide: learningContext?.reviewGuide.content,
           styleProfile: learningContext?.styleProfile ?? null,
+          reviewerComments,
           deterministicRejection,
           acpStore,
           mcpScriptPath,

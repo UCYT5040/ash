@@ -8,6 +8,7 @@ import {
   type CheckResult,
   type DemoRecipe,
   type Recommendation,
+  type ReviewerComment,
   type ReviewerStyleProfile,
   type TranscriptEntry,
 } from "@ash/shared";
@@ -34,6 +35,18 @@ export interface BuildTriagePromptInput {
   feedbackPrompt?: string;
   reviewGuide?: string;
   styleProfile?: ReviewerStyleProfile | null;
+  reviewerComments?: readonly ReviewerComment[];
+}
+
+export function formatReviewerCommentsForPrompt(
+  comments: readonly ReviewerComment[],
+): string {
+  return comments
+    .map((c) => {
+      const who = c.authorName?.trim() || c.authorReviewerId;
+      return `- [${who}, ${c.createdAt}]: ${c.body.trim()}`;
+    })
+    .join("\n");
 }
 
 export function formatStyleProfileForPrompt(profile: ReviewerStyleProfile): string {
@@ -128,6 +141,15 @@ export function buildTriagePrompt(input: BuildTriagePromptInput): string {
     );
   }
 
+  if (input.reviewerComments && input.reviewerComments.length > 0) {
+    sections.push(
+      "",
+      "## Internal ASH Reviewer Comments (never submitted to Ari)",
+      "These notes were written by ASH reviewers for each other. Consider them for context, but NEVER quote private reviewer chatter in `draftNote` or submit them to Ari:",
+      formatReviewerCommentsForPrompt(input.reviewerComments),
+    );
+  }
+
   if (handoffTranscript && handoffTranscript.length > 0) {
     sections.push(
       "",
@@ -157,6 +179,7 @@ export interface BuildDeterministicRejectionReviewPromptInput {
   deterministicRejection: Recommendation;
   runnerBackend: string | null;
   handoffTranscript?: readonly TranscriptEntry[];
+  reviewerComments?: readonly ReviewerComment[];
 }
 
 export function buildDeterministicRejectionReviewPrompt(
@@ -197,6 +220,14 @@ export function buildDeterministicRejectionReviewPrompt(
       "",
       "Prior session transcript excerpt:",
       formatTranscriptHandoff(handoffTranscript),
+    );
+  }
+
+  if (input.reviewerComments && input.reviewerComments.length > 0) {
+    sections.push(
+      "",
+      "Internal ASH Reviewer Comments (for context only; never submitted to Ari):",
+      formatReviewerCommentsForPrompt(input.reviewerComments),
     );
   }
 
@@ -244,6 +275,7 @@ export interface RunTriageOptions {
   feedbackPrompt?: string;
   reviewGuide?: string;
   styleProfile?: ReviewerStyleProfile | null;
+  reviewerComments?: readonly ReviewerComment[];
   deterministicRejection?: {
     recommendation: Recommendation;
     failedBlockingChecks: readonly CheckResult[];
@@ -508,6 +540,7 @@ export async function runTriage(options: RunTriageOptions): Promise<TriageResult
               deterministicRejection: options.deterministicRejection.recommendation,
               runnerBackend: options.sandboxBackend,
               handoffTranscript: resumed ? undefined : handoffTranscript,
+              reviewerComments: options.reviewerComments,
             })
           : buildTriagePrompt({
               programSlug: options.programSlug,
@@ -519,6 +552,7 @@ export async function runTriage(options: RunTriageOptions): Promise<TriageResult
               feedbackPrompt: options.feedbackPrompt,
               reviewGuide: options.reviewGuide,
               styleProfile: options.styleProfile,
+              reviewerComments: options.reviewerComments,
             });
 
     options.acpStore.appendTranscript(sessionId, "user", promptText);

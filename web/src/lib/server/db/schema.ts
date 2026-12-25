@@ -234,6 +234,22 @@ export const globalCheckReports = sqliteTable(
 	(table) => [index('idx_global_check_reports_status').on(table.status, table.createdAt)]
 );
 
+export const reviewerComments = sqliteTable(
+	'reviewer_comments',
+	{
+		commentId: text('comment_id').primaryKey(),
+		programSlug: text('program_slug').notNull(),
+		projectId: text('project_id').notNull(),
+		authorReviewerId: text('author_reviewer_id').notNull(),
+		body: text('body').notNull(),
+		createdAt: text('created_at').notNull(),
+		updatedAt: text('updated_at').notNull()
+	},
+	(table) => [
+		index('idx_reviewer_comments_project').on(table.programSlug, table.projectId, table.createdAt)
+	]
+);
+
 export const programNames = sqliteTable('program_names', {
 	programId: text('program_id').primaryKey(),
 	name: text('name').notNull(),

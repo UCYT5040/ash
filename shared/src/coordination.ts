@@ -52,3 +52,16 @@ export const ProjectAssignmentSchema = z.object({
   reviewerClaim: ReviewerClaimSchema.nullable(),
 });
 export type ProjectAssignment = z.infer<typeof ProjectAssignmentSchema>;
+
+// Internal ASH reviewer-to-reviewer comments (visible to LLMs, never submitted to Ari).
+export const ReviewerCommentSchema = z.object({
+  commentId: z.string().min(1),
+  programSlug: z.string().min(1),
+  projectId: z.string().min(1),
+  authorReviewerId: z.string().min(1),
+  authorName: z.string().nullable().optional(),
+  body: z.string().min(1).max(4000),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+});
+export type ReviewerComment = z.infer<typeof ReviewerCommentSchema>;

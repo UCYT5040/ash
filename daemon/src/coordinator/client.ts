@@ -8,6 +8,7 @@ import {
   LearningContextSchema,
   ProjectAssignmentSchema,
   ReviewEditLogSchema,
+  ReviewerCommentSchema,
   ReviewerPreferencesSchema,
   ReviewerStyleProfileSchema,
   TranscriptEntrySchema,
@@ -24,6 +25,7 @@ import {
   type ProjectAssignment,
   type RecommendationUploadRequest,
   type ReviewEditLog,
+  type ReviewerComment,
   type ReviewerPreferences,
   type ReviewerStyleProfile,
   type TranscriptAppendRequest,
@@ -103,6 +105,11 @@ const markAnalyzedResponseSchema = z.object({
 const globalReportResponseSchema = z.object({
   ok: z.literal(true),
   report: GlobalCheckReportSchema,
+});
+
+const reviewerCommentsResponseSchema = z.object({
+  ok: z.literal(true),
+  comments: z.array(ReviewerCommentSchema),
 });
 
 export class CoordinatorClient {
@@ -332,5 +339,14 @@ export class CoordinatorClient {
     );
     this.assertOk(status, data, "Create global check report failed");
     return globalReportResponseSchema.parse(data).report;
+  }
+
+  async listReviewerComments(programSlug: string, projectId: string): Promise<ReviewerComment[]> {
+    const { status, data } = await this.requestJson(
+      "GET",
+      `/api/v1/projects/${encodeURIComponent(programSlug)}/${encodeURIComponent(projectId)}/comments`,
+    );
+    this.assertOk(status, data, "List reviewer comments failed");
+    return reviewerCommentsResponseSchema.parse(data).comments;
   }
 }

@@ -1,5 +1,13 @@
-import type { EditBaselineSource, HumanReview, RecommendationDecision, ReviewDraftSnapshot } from '@ash/shared';
-import { and, eq } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
+import {
+	ReviewerCommentSchema,
+	type EditBaselineSource,
+	type HumanReview,
+	type RecommendationDecision,
+	type ReviewDraftSnapshot,
+	type ReviewerComment
+} from '@ash/shared';
+import { and, asc, eq } from 'drizzle-orm';
 import {
 	createEmptyFeedbackState,
 	ReviewFeedbackStateSchema,
@@ -8,7 +16,7 @@ import {
 import { logActivity, recordGroupedReviewEdit } from './activity';
 import { CoordinatorService } from './coordinator';
 import type { CoordinatorDb } from './db';
-import { daemons, programNames, reviewFeedback, user } from './db/schema';
+import { daemons, programNames, reviewerComments, reviewFeedback, user } from './db/schema';
 import { listUserDaemonLinks, type UserDaemonLink } from './onboarding';
 
 export interface ReviewLayoutData {
@@ -20,6 +28,7 @@ export interface ReviewLayoutData {
 	hasRegisteredDaemons: boolean;
 	snapshot: ReturnType<CoordinatorService['getProjectSnapshot']>;
 	feedback: ReviewFeedbackState;
+	comments: ReviewerComment[];
 	reviewerNames: Record<string, string>;
 	claimOwnerName: string | null;
 	leaseOwnerName: string | null;
@@ -189,6 +198,7 @@ export function loadReviewLayoutData(
 		projectId: input.projectId,
 		reviewerId: input.reviewerId
 	});
+	const comments = listReviewerComments(db, input.programSlug, input.projectId);
 
 	const claimOwnerId = snapshot.assignment.reviewerClaim?.reviewerId ?? null;
 	const leaseOwnerId = snapshot.assignment.daemonLease?.reviewerId ?? null;
@@ -208,6 +218,7 @@ export function loadReviewLayoutData(
 		hasRegisteredDaemons: myDaemons.length > 0,
 		snapshot,
 		feedback,
+		comments,
 		reviewerNames,
 		claimOwnerName: claimOwnerId ? (userNameMap.get(claimOwnerId) ?? claimOwnerId) : null,
 		leaseOwnerName: leaseOwnerId ? (userNameMap.get(leaseOwnerId) ?? leaseOwnerId) : null
@@ -338,4 +349,208 @@ export function saveHumanReviewDraft(
 	);
 
 	return saved;
+}
+
+export function listReviewerComments(
+	db: CoordinatorDb,
+	programSlug: string,
+	projectId: string
+): ReviewerComment[] {
+	const rows = db
+		.select()
+		.from(reviewerComments)
+		.where(
+			and(
+				eq(reviewerComments.programSlug, programSlug),
+				eq(reviewerComments.projectId, projectId)
+			)
+		)
+		.orderBy(asc(reviewerComments.createdAt))
+		.all();
+
+	const users = db
+		.select({ id: user.id, name: user.name, slackId: user.slackId })
+		.from(user)
+		.all();
+	const nameMap = new Map<string, string>();
+	for (const u of users) {
+		nameMap.set(u.id, u.name);
+		if (u.slackId) nameMap.set(u.slackId, u.name);
+	}
+
+	return rows.map((row) =>
+		ReviewerCommentSchema.parse({
+			commentId: row.commentId,
+			programSlug: row.programSlug,
+			projectId: row.projectId,
+			authorReviewerId: row.authorReviewerId,
+			authorName: nameMap.get(row.authorReviewerId) ?? null,
+			body: row.body,
+			createdAt: row.createdAt,
+			updatedAt: row.updatedAt
+		})
+	);
+}
+
+export function addReviewerComment(
+	db: CoordinatorDb,
+	input: {
+		programSlug: string;
+		projectId: string;
+		authorReviewerId: string;
+		body: string;
+	},
+	now: Date = new Date()
+): ReviewerComment {
+	const body = input.body.trim();
+	if (!body) {
+		throw new Error('Comment cannot be empty.');
+	}
+	if (body.length > 4000) {
+		throw new Error('Comment must be 4000 characters or fewer.');
+	}
+
+	const nowIso = now.toISOString();
+	const authorRow = db
+		.select({ name: user.name })
+		.from(user)
+		.where(eq(user.slackId, input.authorReviewerId))
+		.get();
+	const comment = ReviewerCommentSchema.parse({
+		commentId: randomUUID(),
+		programSlug: input.programSlug,
+		projectId: input.projectId,
+		authorReviewerId: input.authorReviewerId,
+		authorName: authorRow?.name ?? null,
+		body,
+		createdAt: nowIso,
+		updatedAt: nowIso
+	});
+
+	db.insert(reviewerComments)
+		.values({
+			commentId: comment.commentId,
+			programSlug: comment.programSlug,
+			projectId: comment.projectId,
+			authorReviewerId: comment.authorReviewerId,
+			body: comment.body,
+			createdAt: comment.createdAt,
+			updatedAt: comment.updatedAt
+		})
+		.run();
+
+	logActivity(
+		db,
+		{
+			reviewerId: input.authorReviewerId,
+			action: 'comment.created',
+			targetType: 'reviewer_comment',
+			targetId: comment.commentId,
+			programSlug: comment.programSlug,
+			projectId: comment.projectId,
+			details: { length: comment.body.length }
+		},
+		now
+	);
+
+	return comment;
+}
+
+export function editReviewerComment(
+	db: CoordinatorDb,
+	input: {
+		commentId: string;
+		actorReviewerId: string;
+		body: string;
+	},
+	now: Date = new Date()
+): ReviewerComment | null {
+	const existing = db
+		.select()
+		.from(reviewerComments)
+		.where(eq(reviewerComments.commentId, input.commentId))
+		.get();
+	if (!existing || existing.authorReviewerId !== input.actorReviewerId) {
+		return null;
+	}
+
+	const body = input.body.trim();
+	if (!body) {
+		throw new Error('Comment cannot be empty.');
+	}
+	if (body.length > 4000) {
+		throw new Error('Comment must be 4000 characters or fewer.');
+	}
+
+	const updatedAt = now.toISOString();
+	db.update(reviewerComments)
+		.set({ body, updatedAt })
+		.where(eq(reviewerComments.commentId, input.commentId))
+		.run();
+
+	logActivity(
+		db,
+		{
+			reviewerId: input.actorReviewerId,
+			action: 'comment.edited',
+			targetType: 'reviewer_comment',
+			targetId: existing.commentId,
+			programSlug: existing.programSlug,
+			projectId: existing.projectId,
+			details: { length: body.length }
+		},
+		now
+	);
+
+	const authorRow = db
+		.select({ name: user.name })
+		.from(user)
+		.where(eq(user.slackId, existing.authorReviewerId))
+		.get();
+
+	return ReviewerCommentSchema.parse({
+		commentId: existing.commentId,
+		programSlug: existing.programSlug,
+		projectId: existing.projectId,
+		authorReviewerId: existing.authorReviewerId,
+		authorName: authorRow?.name ?? null,
+		body,
+		createdAt: existing.createdAt,
+		updatedAt
+	});
+}
+
+export function deleteReviewerComment(
+	db: CoordinatorDb,
+	input: {
+		commentId: string;
+		actorReviewerId: string;
+	},
+	now: Date = new Date()
+): boolean {
+	const existing = db
+		.select()
+		.from(reviewerComments)
+		.where(eq(reviewerComments.commentId, input.commentId))
+		.get();
+	if (!existing || existing.authorReviewerId !== input.actorReviewerId) {
+		return false;
+	}
+
+	db.delete(reviewerComments).where(eq(reviewerComments.commentId, input.commentId)).run();
+
+	logActivity(
+		db,
+		{
+			reviewerId: input.actorReviewerId,
+			action: 'comment.deleted',
+			targetType: 'reviewer_comment',
+			targetId: existing.commentId,
+			programSlug: existing.programSlug,
+			projectId: existing.projectId
+		},
+		now
+	);
+
+	return true;
 }

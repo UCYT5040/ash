@@ -1,10 +1,20 @@
 import { describe, expect, test } from "bun:test";
-import type { AriProject, AuditBundle, GlobalCheckReportCreate, ReviewEditLog, ReviewerStyleProfile } from "@ash/shared";
+import type {
+  AriProject,
+  AuditBundle,
+  GlobalCheckReportCreate,
+  ReviewEditLog,
+  ReviewerComment,
+  ReviewerStyleProfile,
+} from "@ash/shared";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createAshMcpServer } from "../src/acp/mcp-server";
 import { createSqliteAcpStore } from "../src/acp/store";
-import { buildTriagePrompt } from "../src/acp/triage";
+import {
+  buildDeterministicRejectionReviewPrompt,
+  buildTriagePrompt,
+} from "../src/acp/triage";
 import { createSqliteAuditStore } from "../src/audit/sqlite-store";
 import { normalizeHorizonsCookie } from "../src/config/credentials";
 import { HorizonsAdapter, HorizonsAuthError } from "../src/horizons/adapter";
@@ -267,12 +277,62 @@ describe("learning/analyzer & triage prompt injection", () => {
       runnerBackend: "podman",
       reviewGuide: "# Custom Program Guide\nAlways mention testing platform.",
       styleProfile,
+      reviewerComments: [
+        {
+          commentId: "c1",
+          programSlug: "prog_1",
+          projectId: "sub_1",
+          authorReviewerId: "U_REV",
+          authorName: "Ada",
+          body: "Maker mentioned on Slack they had to rename the repo.",
+          createdAt: "2026-12-25T00:00:00.000Z",
+          updatedAt: "2026-12-25T00:00:00.000Z",
+        },
+      ],
     });
     expect(prompt).toContain("# Custom Program Guide");
     expect(prompt).toContain("Reviewer Writing Style Profile");
     expect(prompt).toContain("Warm, concise, evidence-driven.");
     expect(prompt).toContain("Opens maker notes with 'Super clean'");
     expect(prompt).toContain("report_static_check_gap");
+    expect(prompt).toContain("Internal ASH Reviewer Comments (never submitted to Ari)");
+    expect(prompt).toContain("Maker mentioned on Slack they had to rename the repo.");
+
+    const detPrompt = buildDeterministicRejectionReviewPrompt({
+      programSlug: "prog_1",
+      project: makeFakeProject(),
+      audit,
+      failedBlockingChecks: [],
+      deterministicRejection: {
+        recommendationId: "rec_det",
+        projectId: "sub_1",
+        programSlug: "prog_1",
+        commitSha: "abc1234",
+        sessionId: "deterministic",
+        source: "deterministic",
+        createdAt: "2026-12-25T00:00:00.000Z",
+        decision: "rejected",
+        summary: "Blocked",
+        draftNote: "Hi,\n- Please add a README!\nFix and reship!",
+        demoExpectation: "unknown",
+        flagDispositions: [],
+      },
+      runnerBackend: null,
+      reviewerComments: [
+        {
+          commentId: "c2",
+          programSlug: "prog_1",
+          projectId: "sub_1",
+          authorReviewerId: "U_REV",
+          authorName: "Ada",
+          body: "README is actually in docs/README.md.",
+          createdAt: "2026-12-25T00:00:00.000Z",
+          updatedAt: "2026-12-25T00:00:00.000Z",
+        },
+      ],
+    });
+    expect(detPrompt).toContain("never submitted to Ari");
+    expect(detPrompt).toContain("README is actually in docs/README.md.");
 
     const edit: ReviewEditLog = {
       editId: "ed_1",
@@ -341,6 +401,20 @@ describe("learning/analyzer & triage prompt injection", () => {
             updatedAt: "2026-12-25T00:00:00.000Z",
           };
         },
+        async listReviewerComments(): Promise<ReviewerComment[]> {
+          return [
+            {
+              commentId: "c_mcp_1",
+              programSlug: "phantom",
+              projectId: "sub_9",
+              authorReviewerId: "U_REV",
+              authorName: "Ada",
+              body: "Check the v2 branch if main looks empty.",
+              createdAt: "2026-12-25T00:00:00.000Z",
+              updatedAt: "2026-12-25T00:00:00.000Z",
+            },
+          ];
+        },
       },
     });
 
@@ -348,6 +422,13 @@ describe("learning/analyzer & triage prompt injection", () => {
     const client = new Client({ name: "ash-test", version: "0.0.0" });
     try {
       await Promise.all([mcpServer.connect(serverTransport), client.connect(clientTransport)]);
+      const ctxRes = await client.callTool({ name: "get_submission_context", arguments: {} });
+      const ctxText = (ctxRes.content as Array<{ type: string; text?: string }>)[0]?.text ?? "{}";
+      const ctxParsed = JSON.parse(ctxText) as { reviewerComments: ReviewerComment[]; reviewerCommentsNote: string };
+      expect(ctxParsed.reviewerComments).toHaveLength(1);
+      expect(ctxParsed.reviewerComments[0]?.body).toBe("Check the v2 branch if main looks empty.");
+      expect(ctxParsed.reviewerCommentsNote).toContain("never submitted to Ari");
+
       const res = await client.callTool({
         name: "report_static_check_gap",
         arguments: {

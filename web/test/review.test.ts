@@ -31,7 +31,11 @@ import {
 import { upsertProgramNames } from '../src/lib/server/onboarding';
 import { loadReviewerPreferences, saveReviewerPreferences } from '../src/lib/server/preferences';
 import {
+	addReviewerComment,
 	clearReviewFeedback,
+	deleteReviewerComment,
+	editReviewerComment,
+	listReviewerComments,
 	loadReviewFeedback,
 	loadReviewLayoutData,
 	saveHumanReviewDraft,
@@ -573,6 +577,82 @@ describe('review service', () => {
 			expect(actions).toContain('global_report.created');
 			expect(actions).toContain('global_report.resolved');
 			expect(actions).toContain('global_report.dismissed');
+		} finally {
+			sqlite.close();
+		}
+	});
+
+	test('reviewer comments support add, list, author-only edit/delete, and activity logs', () => {
+		const { sqlite, db, now } = makeTestDb();
+		try {
+			const first = addReviewerComment(
+				db,
+				{
+					programSlug: 'prog-a',
+					projectId: 'proj-9',
+					authorReviewerId: 'U_ME',
+					body: 'Maker is a beginner, be gentle with the deflation.'
+				},
+				now
+			);
+			const second = addReviewerComment(
+				db,
+				{
+					programSlug: 'prog-a',
+					projectId: 'proj-9',
+					authorReviewerId: 'U_OTHER',
+					body: 'Agreed, demo ran fine on Linux.'
+				},
+				new Date(now.getTime() + 10_000)
+			);
+
+			const listed = listReviewerComments(db, 'prog-a', 'proj-9');
+			expect(listed.map((c) => c.commentId)).toEqual([first.commentId, second.commentId]);
+			expect(listed[0]?.authorName).toBeTruthy();
+
+			// Non-author cannot edit or delete.
+			expect(
+				editReviewerComment(db, {
+					commentId: first.commentId,
+					actorReviewerId: 'U_OTHER',
+					body: 'Hijacked'
+				})
+			).toBeNull();
+			expect(
+				deleteReviewerComment(db, {
+					commentId: first.commentId,
+					actorReviewerId: 'U_OTHER'
+				})
+			).toBe(false);
+
+			// Author can edit and delete.
+			const edited = editReviewerComment(
+				db,
+				{
+					commentId: first.commentId,
+					actorReviewerId: 'U_ME',
+					body: 'Updated note: verified with maker on Slack.'
+				},
+				new Date(now.getTime() + 20_000)
+			);
+			expect(edited?.body).toBe('Updated note: verified with maker on Slack.');
+			expect(
+				deleteReviewerComment(
+					db,
+					{ commentId: second.commentId, actorReviewerId: 'U_OTHER' },
+					new Date(now.getTime() + 30_000)
+				)
+			).toBe(true);
+			expect(listReviewerComments(db, 'prog-a', 'proj-9')).toHaveLength(1);
+
+			const actions = db
+				.select()
+				.from(schema.activityLogs)
+				.all()
+				.map((r) => r.action);
+			expect(actions).toContain('comment.created');
+			expect(actions).toContain('comment.edited');
+			expect(actions).toContain('comment.deleted');
 		} finally {
 			sqlite.close();
 		}

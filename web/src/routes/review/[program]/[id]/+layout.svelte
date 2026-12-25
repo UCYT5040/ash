@@ -7,6 +7,7 @@
 		ExternalLink,
 		FileSearch,
 		LoaderCircle,
+		MessageSquare,
 		Play,
 		ShieldCheck,
 		Square
@@ -105,6 +106,13 @@
 			icon: Bot,
 			badge: feedbackCount > 0 ? String(feedbackCount) : null,
 			dot: acpBusy ? 'bg-primary-500 animate-pulse' : null
+		},
+		{
+			label: 'Comments',
+			href: `${basePath}/comments`,
+			icon: MessageSquare,
+			badge: data.comments.length > 0 ? String(data.comments.length) : null,
+			dot: null as string | null
 		}
 	]);
 

@@ -5,7 +5,13 @@ import { getDb } from '#lib/server/db';
 import { requireAuthenticatedReviewer } from '#lib/server/guard';
 import { upsertUserDaemonLink } from '#lib/server/onboarding';
 import { ReviewFeedbackStateSchema } from '#lib/feedback';
-import { clearReviewFeedback, saveReviewFeedback } from '#lib/server/review';
+import {
+	addReviewerComment,
+	clearReviewFeedback,
+	deleteReviewerComment,
+	editReviewerComment,
+	saveReviewFeedback
+} from '#lib/server/review';
 
 export const load: PageServerLoad = ({ params }) => {
 	throw redirect(
@@ -84,6 +90,54 @@ export const actions: Actions = {
 			projectId: params.id,
 			reviewerId
 		});
+		return { ok: true };
+	},
+	addComment: async ({ locals, params, request }) => {
+		const { reviewerId } = await requireAuthenticatedReviewer(locals, request);
+		const formData = await request.formData();
+		const body = String(formData.get('body') ?? '').trim();
+		if (!body) return fail(400, { error: 'Comment cannot be empty.' });
+		if (body.length > 4000) return fail(400, { error: 'Comment must be 4000 characters or fewer.' });
+
+		const db = await getDb();
+		const comment = addReviewerComment(db, {
+			programSlug: params.program,
+			projectId: params.id,
+			authorReviewerId: reviewerId,
+			body
+		});
+		return { ok: true, comment };
+	},
+	editComment: async ({ locals, request }) => {
+		const { reviewerId } = await requireAuthenticatedReviewer(locals, request);
+		const formData = await request.formData();
+		const commentId = String(formData.get('commentId') ?? '').trim();
+		const body = String(formData.get('body') ?? '').trim();
+		if (!commentId) return fail(400, { error: 'Missing comment ID.' });
+		if (!body) return fail(400, { error: 'Comment cannot be empty.' });
+		if (body.length > 4000) return fail(400, { error: 'Comment must be 4000 characters or fewer.' });
+
+		const db = await getDb();
+		const updated = editReviewerComment(db, {
+			commentId,
+			actorReviewerId: reviewerId,
+			body
+		});
+		if (!updated) return fail(403, { error: 'Comment not found or you are not the author.' });
+		return { ok: true, comment: updated };
+	},
+	deleteComment: async ({ locals, request }) => {
+		const { reviewerId } = await requireAuthenticatedReviewer(locals, request);
+		const formData = await request.formData();
+		const commentId = String(formData.get('commentId') ?? '').trim();
+		if (!commentId) return fail(400, { error: 'Missing comment ID.' });
+
+		const db = await getDb();
+		const deleted = deleteReviewerComment(db, {
+			commentId,
+			actorReviewerId: reviewerId
+		});
+		if (!deleted) return fail(403, { error: 'Comment not found or you are not the author.' });
 		return { ok: true };
 	}
 };

@@ -194,6 +194,18 @@ const SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS idx_global_check_reports_status
     ON global_check_reports (status, created_at);
 
+  CREATE TABLE IF NOT EXISTS reviewer_comments (
+    comment_id TEXT PRIMARY KEY,
+    program_slug TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    author_reviewer_id TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_reviewer_comments_project
+    ON reviewer_comments (program_slug, project_id, created_at);
+
   CREATE TABLE IF NOT EXISTS program_names (
     program_id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
