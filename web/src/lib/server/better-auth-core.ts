@@ -47,20 +47,40 @@ export function createBetterAuth(db: CoordinatorDb, config: BetterAuthFactoryCon
 			additionalFields: {
 				slackId: {
 					type: 'string',
-					required: false,
-					input: false
+					required: false
+					// Note: do not set `input: false` here — Better Auth's
+					// `parseAdditionalUserInputFromProviderProfile` strips
+					// `input: false` fields from `mapProfileToUser` on OAuth
+					// sign-in/update. Client writes are blocked in `databaseHooks` below.
 				}
 			}
 		},
 		databaseHooks: {
 			user: {
 				create: {
-					before: async (userData) => {
+					before: async (userData, ctx) => {
+						if (ctx?.path === '/sign-up/email' && 'slackId' in userData) {
+							throw new APIError('BAD_REQUEST', {
+								code: 'SLACK_ID_READONLY',
+								message: 'Slack ID is managed by Hack Club Auth and cannot be changed.'
+							});
+						}
 						const slackId = (userData as { slackId?: string | null }).slackId;
 						if (!isSlackIdAllowed(slackId, config.allowedSlackIds)) {
 							throw new APIError('FORBIDDEN', {
 								code: 'NOT_WHITELISTED',
 								message: 'Your Slack account is not authorized to access ASH.'
+							});
+						}
+						return { data: userData };
+					}
+				},
+				update: {
+					before: async (userData, ctx) => {
+						if (ctx?.path === '/update-user' && 'slackId' in userData) {
+							throw new APIError('BAD_REQUEST', {
+								code: 'SLACK_ID_READONLY',
+								message: 'Slack ID is managed by Hack Club Auth and cannot be changed.'
 							});
 						}
 						return { data: userData };
