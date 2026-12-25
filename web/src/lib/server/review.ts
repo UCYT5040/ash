@@ -228,6 +228,7 @@ export function loadReviewLayoutData(
 export interface SaveHumanReviewDraftInput {
 	programSlug: string;
 	projectId: string;
+	projectTitle?: string | null;
 	reviewerId: string;
 	decision: RecommendationDecision;
 	note: string;
@@ -334,11 +335,34 @@ export function saveHumanReviewDraft(
 
 	const saved = coordinator.upsertHumanReview(review);
 
+	logActivity(
+		db,
+		{
+			reviewerId: input.reviewerId,
+			action: 'draft.saved',
+			targetType: 'human_review',
+			targetId: recommendationId,
+			programSlug: input.programSlug,
+			projectId: input.projectId,
+			details: {
+				status,
+				decision: input.decision,
+				recommendationId,
+				deflateSeconds: input.deflateSeconds ?? null,
+				hasNote: Boolean(input.note.trim()),
+				hasAudit: Boolean(input.audit?.trim()),
+				hasTechnicalFeatures: Boolean(input.technicalFeatures?.trim())
+			}
+		},
+		now
+	);
+
 	recordGroupedReviewEdit(
 		db,
 		{
 			programSlug: input.programSlug,
 			projectId: input.projectId,
+			projectTitle: input.projectTitle ?? null,
 			recommendationId,
 			reviewerId: input.reviewerId,
 			baselineSource,
@@ -349,6 +373,41 @@ export function saveHumanReviewDraft(
 	);
 
 	return saved;
+}
+
+export function recordDraftSentToAri(
+	db: CoordinatorDb,
+	input: {
+		programSlug: string;
+		projectId: string;
+		reviewerId: string;
+		decision: RecommendationDecision;
+		recommendationId?: string;
+		deflateSeconds?: number | null;
+		ariUrl?: string;
+		projectTitle?: string | null;
+	},
+	now: Date = new Date()
+) {
+	return logActivity(
+		db,
+		{
+			reviewerId: input.reviewerId,
+			action: 'draft.sent_to_ari',
+			targetType: 'human_review',
+			targetId: input.recommendationId ?? `${input.programSlug}/${input.projectId}`,
+			programSlug: input.programSlug,
+			projectId: input.projectId,
+			details: {
+				decision: input.decision,
+				recommendationId: input.recommendationId ?? null,
+				deflateSeconds: input.deflateSeconds ?? null,
+				ariUrl: input.ariUrl ?? null,
+				projectTitle: input.projectTitle ?? null
+			}
+		},
+		now
+	);
 }
 
 export function listReviewerComments(

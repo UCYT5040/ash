@@ -7,8 +7,10 @@
 		feedback: ReviewFeedbackState;
 		canSend: boolean;
 		busy: boolean;
+		allowEmptyRun?: boolean;
+		buttonLabel?: string;
 		onSaveOverallComment: (comment: string) => Promise<void>;
-		onSendFeedbackRetriage: (overallComment: string) => Promise<void>;
+		onSendFeedbackRetriage: (overallComment: string) => Promise<boolean | void>;
 		onClearFeedback: () => Promise<void>;
 	}
 
@@ -17,6 +19,8 @@
 		feedback,
 		canSend,
 		busy,
+		allowEmptyRun = false,
+		buttonLabel = 'Send feedback & re-triage',
 		onSaveOverallComment,
 		onSendFeedbackRetriage,
 		onClearFeedback
@@ -36,12 +40,28 @@
 	};
 
 	async function handleSend() {
-		if (!canSend || busy || !hasContent) return;
+		if (!canSend || busy || (!hasContent && !allowEmptyRun)) return;
+		const submitted = overallComment;
+		overallComment = '';
 		sending = true;
 		try {
-			await onSendFeedbackRetriage(overallComment);
+			const ok = await onSendFeedbackRetriage(submitted);
+			if (ok === false && !overallComment) {
+				overallComment = submitted;
+			}
+		} catch {
+			if (!overallComment) {
+				overallComment = submitted;
+			}
 		} finally {
 			sending = false;
+		}
+	}
+
+	function handleKeydown(e: KeyboardEvent) {
+		if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && canSend && !busy && (hasContent || allowEmptyRun)) {
+			e.preventDefault();
+			void handleSend();
 		}
 	}
 
@@ -101,35 +121,41 @@
 		</div>
 	{/if}
 
-	<div class="flex flex-col gap-2 sm:flex-row sm:items-end">
-		<label class="label min-w-0 flex-1 space-y-1">
-			<span class="label-text text-xs font-medium">Overall comment (optional)</span>
+	<div class="space-y-1">
+		<label for="retriage-overall-comment" class="label-text text-xs font-medium">
+			Overall comment (optional)
+		</label>
+		<div
+			class="border-surface-300-700 bg-surface-50-950/60 focus-within:border-primary-500 flex items-end gap-2 rounded-xl border p-1.5 pl-3 transition-colors"
+		>
 			<textarea
+				id="retriage-overall-comment"
 				rows="2"
-				class="textarea w-full resize-none text-xs"
-				placeholder="Any extra context or instructions for the re-triage..."
+				class="min-h-9 flex-1 resize-none border-0 bg-transparent py-1.5 text-xs outline-none placeholder:text-surface-500 focus:ring-0"
+				placeholder="Any extra context or instructions for the re-triage... (Ctrl/Cmd+Enter to send)"
 				bind:value={overallComment}
+				onkeydown={handleKeydown}
 				onblur={() => {
 					if (overallComment !== feedback.overallComment) {
 						void onSaveOverallComment(overallComment);
 					}
 				}}
 			></textarea>
-		</label>
 
-		<button
-			type="button"
-			class="btn preset-filled-primary-500 shrink-0 text-sm sm:h-10"
-			disabled={!canSend || busy || sending || !hasContent}
-			onclick={() => void handleSend()}
-		>
-			{#if sending || busy}
-				<LoaderCircle class="h-4 w-4 animate-spin" />
-				<span>{sending ? 'Sending...' : 'Running...'}</span>
-			{:else}
-				<Play class="h-4 w-4" />
-				<span>Send feedback & re-triage</span>
-			{/if}
-		</button>
+			<button
+				type="button"
+				class="btn-icon preset-filled-primary-500 h-9 w-9 shrink-0 rounded-full"
+				aria-label={buttonLabel}
+				title={buttonLabel}
+				disabled={!canSend || busy || sending || (!hasContent && !allowEmptyRun)}
+				onclick={() => void handleSend()}
+			>
+				{#if sending || busy}
+					<LoaderCircle class="h-4 w-4 animate-spin" />
+				{:else}
+					<Play class="h-4 w-4" />
+				{/if}
+			</button>
+		</div>
 	</div>
 </div>

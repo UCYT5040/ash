@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { Clock, Cpu, Server, Shield, ShieldAlert } from '@lucide/svelte';
+	import { Clock, Cpu, Server, Settings, Shield, ShieldAlert } from '@lucide/svelte';
 	import type { DaemonDirectoryItem } from '#lib/server/onboarding';
 
 	interface Props {
@@ -50,18 +50,29 @@
 			</div>
 		</div>
 
-		<span
-			class="badge flex items-center gap-1.5 text-xs {daemon.online
-				? 'preset-tonal-success'
-				: 'preset-tonal-surface'}"
-		>
+		<div class="flex items-center gap-2">
+			{#if daemon.isMine}
+				<a
+					href="/dashboard/daemons/{encodeURIComponent(daemon.daemonId)}"
+					class="btn btn-sm preset-tonal-surface h-7 px-2.5 text-xs"
+				>
+					<Settings class="h-3.5 w-3.5" />
+					<span>Settings</span>
+				</a>
+			{/if}
 			<span
-				class="h-2 w-2 rounded-full {daemon.online
-					? 'bg-success-500'
-					: 'bg-surface-400-600'}"
-			></span>
-			<span>{daemon.online ? 'Online' : 'Offline'}</span>
-		</span>
+				class="badge flex items-center gap-1.5 text-xs {daemon.online
+					? 'preset-tonal-success'
+					: 'preset-tonal-surface'}"
+			>
+				<span
+					class="h-2 w-2 rounded-full {daemon.online
+						? 'bg-success-500'
+						: 'bg-surface-400-600'}"
+				></span>
+				<span>{daemon.online ? 'Online' : 'Offline'}</span>
+			</span>
+		</div>
 	</div>
 
 	<div class="flex flex-wrap items-center gap-2">

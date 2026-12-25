@@ -881,6 +881,83 @@ export class CoordinatorService {
 		return review;
 	}
 
+	clearProjectCache(
+		programSlug: string,
+		projectId: string
+	): { audits: number; sessions: number; recommendations: number; leases: number } {
+		return this.db.transaction((tx) => {
+			const sessionIds = tx
+				.select({ sessionId: acpSessions.sessionId })
+				.from(acpSessions)
+				.where(and(eq(acpSessions.programSlug, programSlug), eq(acpSessions.projectId, projectId)))
+				.all()
+				.map((r) => r.sessionId);
+
+			for (const sid of sessionIds) {
+				tx.delete(acpTranscripts).where(eq(acpTranscripts.sessionId, sid)).run();
+			}
+
+			const deletedAudits = tx
+				.delete(audits)
+				.where(and(eq(audits.programSlug, programSlug), eq(audits.projectId, projectId)))
+				.returning({ id: audits.fingerprint })
+				.all().length;
+			const deletedSessions = tx
+				.delete(acpSessions)
+				.where(and(eq(acpSessions.programSlug, programSlug), eq(acpSessions.projectId, projectId)))
+				.returning({ id: acpSessions.sessionId })
+				.all().length;
+			const deletedRecs = tx
+				.delete(recommendations)
+				.where(
+					and(
+						eq(recommendations.programSlug, programSlug),
+						eq(recommendations.projectId, projectId)
+					)
+				)
+				.returning({ id: recommendations.recommendationId })
+				.all().length;
+			const deletedLeases = tx
+				.delete(daemonLeases)
+				.where(and(eq(daemonLeases.programSlug, programSlug), eq(daemonLeases.projectId, projectId)))
+				.returning({ id: daemonLeases.projectId })
+				.all().length;
+
+			return {
+				audits: deletedAudits,
+				sessions: deletedSessions,
+				recommendations: deletedRecs,
+				leases: deletedLeases
+			};
+		});
+	}
+
+	clearAllCache(): { audits: number; sessions: number; recommendations: number; leases: number } {
+		return this.db.transaction((tx) => {
+			tx.delete(acpTranscripts).run();
+			const deletedAudits = tx.delete(audits).returning({ id: audits.fingerprint }).all().length;
+			const deletedSessions = tx
+				.delete(acpSessions)
+				.returning({ id: acpSessions.sessionId })
+				.all().length;
+			const deletedRecs = tx
+				.delete(recommendations)
+				.returning({ id: recommendations.recommendationId })
+				.all().length;
+			const deletedLeases = tx
+				.delete(daemonLeases)
+				.returning({ id: daemonLeases.projectId })
+				.all().length;
+
+			return {
+				audits: deletedAudits,
+				sessions: deletedSessions,
+				recommendations: deletedRecs,
+				leases: deletedLeases
+			};
+		});
+	}
+
 	getProjectSnapshot(programSlug: string, projectId: string) {
 		const assignment = this.getAssignment(programSlug, projectId);
 		const auditRow = this.db

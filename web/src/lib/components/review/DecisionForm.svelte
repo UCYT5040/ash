@@ -72,12 +72,17 @@
 		return '';
 	}
 
-	function pickInitialDeflateHours(): string {
-		const secs =
+	function pickInitialDeflateSecondsRaw(): number | null {
+		return (
 			humanReview?.editedDraft?.deflateSeconds ??
 			project?.draft?.deflateSeconds ??
 			recommendation?.deflateSeconds ??
-			null;
+			null
+		);
+	}
+
+	function pickInitialDeflateHours(): string {
+		const secs = pickInitialDeflateSecondsRaw();
 		if (secs === null || secs === undefined) return '';
 		return String(Math.round((secs / 3600) * 100) / 100);
 	}
@@ -96,6 +101,8 @@
 	let audit = $state(pickInitialAudit());
 	let technicalFeatures = $state(pickInitialFeatures());
 	let deflateHours = $state(pickInitialDeflateHours());
+	let initialDeflateSeconds = $state<number | null>(pickInitialDeflateSecondsRaw());
+	let deflateTouched = $state(false);
 	let deflationReason = $state(pickInitialDeflationReason());
 	let checklistState = $state<boolean[]>(
 		humanReview?.editedDraft?.checks ??
@@ -105,10 +112,67 @@
 	);
 	let saving = $state(false);
 	let sendingToAri = $state(false);
+	let dirty = $state(false);
+	let hasUnappliedUpdate = $state(false);
 	let formEl = $state<HTMLFormElement | null>(null);
 	let saveMessage = $state<string | null>(null);
 
+	function computeSourceSignature(): string {
+		const draftSig = project?.draft ? JSON.stringify(project.draft) : '';
+		return `${humanReview?.updatedAt ?? ''}|${recommendation?.recommendationId ?? ''}|${draftSig}`;
+	}
+
+	let lastSyncedSignature = computeSourceSignature();
+
+	function syncFromProps() {
+		decision = pickInitialDecision();
+		note = pickInitialNote();
+		audit = pickInitialAudit();
+		technicalFeatures = pickInitialFeatures();
+		deflateHours = pickInitialDeflateHours();
+		initialDeflateSeconds = pickInitialDeflateSecondsRaw();
+		deflateTouched = false;
+		deflationReason = pickInitialDeflationReason();
+		checklistState = [
+			...(humanReview?.editedDraft?.checks ??
+				project?.draft?.checks ??
+				recommendation?.checks ??
+				[])
+		];
+		dirty = false;
+		hasUnappliedUpdate = false;
+		lastSyncedSignature = computeSourceSignature();
+	}
+
+	$effect(() => {
+		const sig = computeSourceSignature();
+		if (sig === lastSyncedSignature) return;
+		lastSyncedSignature = sig;
+		if (!dirty) {
+			decision = pickInitialDecision();
+			note = pickInitialNote();
+			audit = pickInitialAudit();
+			technicalFeatures = pickInitialFeatures();
+			deflateHours = pickInitialDeflateHours();
+			initialDeflateSeconds = pickInitialDeflateSecondsRaw();
+			deflateTouched = false;
+			deflationReason = pickInitialDeflationReason();
+			checklistState = [
+				...(humanReview?.editedDraft?.checks ??
+					project?.draft?.checks ??
+					recommendation?.checks ??
+					[])
+			];
+			hasUnappliedUpdate = false;
+		} else {
+			hasUnappliedUpdate = true;
+		}
+	});
+
 	const deflateSecondsValue = $derived.by(() => {
+		if (!deflateTouched) {
+			return initialDeflateSeconds !== null ? String(initialDeflateSeconds) : '';
+		}
 		const trimmed = deflateHours.trim();
 		if (!trimmed) return '';
 		const parsed = Number.parseFloat(trimmed);
@@ -122,12 +186,16 @@
 		note = recommendation.draftNote;
 		audit = recommendation.internalNote ?? '';
 		technicalFeatures = recommendation.technicalFeatures ?? '';
+		initialDeflateSeconds = recommendation.deflateSeconds ?? null;
+		deflateTouched = false;
 		deflateHours =
 			recommendation.deflateSeconds != null
 				? String(Math.round((recommendation.deflateSeconds / 3600) * 100) / 100)
 				: '';
 		deflationReason = recommendation.deflationReason ?? '';
 		if (recommendation.checks) checklistState = [...recommendation.checks];
+		dirty = false;
+		hasUnappliedUpdate = false;
 		toaster.info({ title: 'Reset to ACP draft' });
 	}
 
@@ -142,6 +210,7 @@
 
 	function insertSnippet(body: string) {
 		note = note.trim() ? `${note.trimEnd()}\n\n${body}` : body;
+		dirty = true;
 	}
 
 	function toggleChecklist(idx: number) {
@@ -149,6 +218,7 @@
 		while (next.length <= idx) next.push(false);
 		next[idx] = !next[idx];
 		checklistState = next;
+		dirty = true;
 	}
 
 	async function sendToAri() {
@@ -181,12 +251,27 @@
 
 			const res = await onSendToAri(draftPayload);
 			const targetUrl = res.ariUrl || ariUrl;
+			const sentFd = new FormData();
+			sentFd.set('decision', decision);
+			sentFd.set('deflateSeconds', deflateSecondsValue);
+			sentFd.set('ariUrl', targetUrl);
+			sentFd.set('projectTitle', project?.ship.title ?? '');
+			if (recommendation?.recommendationId) {
+				sentFd.set('recommendationId', recommendation.recommendationId);
+			}
+			void fetch('?/recordSentToAri', {
+				method: 'POST',
+				body: sentFd,
+				headers: { accept: 'application/json' }
+			}).catch(() => {});
 			if (ariTab && !ariTab.closed) {
 				ariTab.location.href = targetUrl;
 			} else {
 				window.open(targetUrl, '_blank', 'noopener,noreferrer');
 			}
 			saveMessage = 'Draft saved to Ari and opened in a new tab.';
+			dirty = false;
+			hasUnappliedUpdate = false;
 			void invalidateAll();
 			toaster.success({
 				title: 'Draft sent to Ari',
@@ -212,7 +297,7 @@
 		<StageCard
 			title={isDeterministic ? 'Deterministic Rejection' : 'ACP Recommendation'}
 			description={isDeterministic
-				? 'Generated automatically from failed blocking static checks.'
+				? 'Generated automatically from failed blocking static checks — ACP did not run. Open the ACP tab if you want to run ACP anyway.'
 				: "Immutable recommendation written by your daemon's ACP agent."}
 		>
 			<div class="space-y-3 text-xs">
@@ -255,6 +340,21 @@
 		</StageCard>
 	{/if}
 
+	{#if hasUnappliedUpdate}
+		<div
+			class="card border-warning-500/30 bg-warning-500/10 flex flex-wrap items-center justify-between gap-2 border px-4 py-2.5 text-xs"
+		>
+			<span>Newer draft or recommendation loaded, but your unsaved edits were kept.</span>
+			<button
+				type="button"
+				class="btn btn-sm preset-tonal-warning"
+				onclick={syncFromProps}
+			>
+				Load latest draft
+			</button>
+		</div>
+	{/if}
+
 	<form
 		bind:this={formEl}
 		method="POST"
@@ -267,6 +367,8 @@
 				await update({ reset: false });
 				saving = false;
 				if (result.type === 'success') {
+					dirty = false;
+					hasUnappliedUpdate = false;
 					saveMessage = 'Draft saved in ASH.';
 					toaster.success({
 						title: 'Draft saved',
@@ -284,6 +386,7 @@
 		<input type="hidden" name="decision" value={decision} />
 		<input type="hidden" name="deflateSeconds" value={deflateSecondsValue} />
 		<input type="hidden" name="checksJson" value={JSON.stringify(checklistState)} />
+		<input type="hidden" name="projectTitle" value={project?.ship.title ?? ''} />
 		{#if recommendation}
 			<input type="hidden" name="recommendationId" value={recommendation.recommendationId} />
 		{/if}
@@ -300,7 +403,10 @@
 						name="decisionChoice"
 						value="approved"
 						checked={decision === 'approved'}
-						onchange={() => (decision = 'approved')}
+						onchange={() => {
+							decision = 'approved';
+							dirty = true;
+						}}
 					/>
 					<div class="flex items-center gap-1.5 text-sm font-semibold">
 						<CheckCircle2 class="text-success-500 h-4 w-4" />
@@ -320,7 +426,10 @@
 						name="decisionChoice"
 						value="changes"
 						checked={decision === 'changes'}
-						onchange={() => (decision = 'changes')}
+						onchange={() => {
+							decision = 'changes';
+							dirty = true;
+						}}
 					/>
 					<div class="flex items-center gap-1.5 text-sm font-semibold">
 						<AlertTriangle class="text-warning-500 h-4 w-4" />
@@ -336,7 +445,10 @@
 						name="decisionChoice"
 						value="rejected"
 						checked={decision === 'rejected'}
-						onchange={() => (decision = 'rejected')}
+						onchange={() => {
+							decision = 'rejected';
+							dirty = true;
+						}}
 					/>
 					<div class="flex items-center gap-1.5 text-sm font-semibold">
 						<XCircle class="text-error-500 h-4 w-4" />
@@ -382,10 +494,11 @@
 					<textarea
 						id="note-to-maker"
 						name="note"
-						rows="5"
+						rows="6"
 						class="textarea text-sm"
 						placeholder="Write constructive feedback for the maker..."
 						bind:value={note}
+						oninput={() => (dirty = true)}
 					></textarea>
 				</div>
 
@@ -406,10 +519,11 @@
 					<textarea
 						id="internal-audit"
 						name="audit"
-						rows="3"
+						rows="8"
 						class="textarea text-sm"
 						placeholder="Justification visible to reviewers..."
 						bind:value={audit}
+						oninput={() => (dirty = true)}
 					></textarea>
 				</div>
 
@@ -430,10 +544,11 @@
 					<textarea
 						id="tech-features"
 						name="technicalFeatures"
-						rows="2"
+						rows="4"
 						class="textarea text-sm"
 						placeholder="Notable technical features..."
 						bind:value={technicalFeatures}
+						oninput={() => (dirty = true)}
 					></textarea>
 				</div>
 			</div>
@@ -449,17 +564,22 @@
 							class="input text-sm"
 							placeholder="0"
 							bind:value={deflateHours}
+							oninput={() => {
+								deflateTouched = true;
+								dirty = true;
+							}}
 						/>
 					</label>
 					<label class="label space-y-1">
 						<span class="label-text text-sm font-medium">Deflation reason</span>
-						<input
-							type="text"
+						<textarea
 							name="deflationReason"
-							class="input text-sm"
+							rows="2"
+							class="textarea text-sm"
 							placeholder="Why hours were adjusted (optional)"
 							bind:value={deflationReason}
-						/>
+							oninput={() => (dirty = true)}
+						></textarea>
 					</label>
 				</div>
 			{/if}

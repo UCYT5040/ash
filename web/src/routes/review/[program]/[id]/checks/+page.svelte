@@ -29,6 +29,18 @@
 			});
 		}
 	}
+	async function clearAllProjectCache() {
+		await review.clearProjectCache();
+		await submitEnhancedAction(`${basePath}?/clearCache`, new FormData());
+		await review.refreshProject();
+		toaster.info({ title: 'Project cache cleared' });
+	}
+
+	async function freshRetriage() {
+		await review.clearProjectCache();
+		await submitEnhancedAction(`${basePath}?/clearCache`, new FormData());
+		await review.runTriage({ fresh: true, noCache: true });
+	}
 </script>
 
 <div class="space-y-6">
@@ -60,8 +72,14 @@
 		canRunActions={Boolean(review.daemon)}
 		checksRunning={Boolean(review.activeCheckJob)}
 		triageRunning={Boolean(review.activeTriageJob)}
+		activeCheckJobId={review.activeCheckJob?.id ?? null}
+		activeTriageJobId={review.activeTriageJob?.id ?? null}
 		onRunChecks={() => void review.runChecks(true)}
 		onRunTriage={() => void review.runTriage()}
+		onFreshRetriage={() => void freshRetriage()}
+		onClearCache={() => void clearAllProjectCache()}
+		onCancelJob={(jobId) => void review.cancelJob(jobId)}
+		acpHref="{basePath}/acp"
 		onSaveFeedback={saveFeedback}
 	/>
 </div>

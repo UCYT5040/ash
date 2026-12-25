@@ -11,7 +11,9 @@ import type {
 import { getContext, setContext } from 'svelte';
 import { invalidateAll } from '$app/navigation';
 import {
+	cancelDaemonJob,
 	checkDaemonHealth,
+	clearDaemonCache,
 	DaemonClientError,
 	getAcpSessions,
 	getAriProject,
@@ -152,7 +154,11 @@ export class ReviewState {
 					}
 					void invalidateAll();
 					void this.refreshProject();
-					if (job.status === 'failed' && job.error) {
+					if (job.status === 'cancelled') {
+						toaster.info({
+							title: `${job.kind === 'check' ? 'Checks' : job.kind === 'chat' ? 'Chat' : 'Triage'} cancelled`
+						});
+					} else if (job.status === 'failed' && job.error) {
 						toaster.error({
 							title: `${job.kind === 'check' ? 'Checks' : job.kind === 'chat' ? 'Chat' : 'Triage'} failed`,
 							description: job.error
@@ -275,8 +281,16 @@ export class ReviewState {
 		}
 	}
 
-	async runTriage(opts: { takeover?: boolean; fresh?: boolean; feedbackPrompt?: string } = {}) {
-		if (!this.daemon) return;
+	async runTriage(
+		opts: {
+			takeover?: boolean;
+			fresh?: boolean;
+			noCache?: boolean;
+			forceAcp?: boolean;
+			feedbackPrompt?: string;
+		} = {}
+	): Promise<boolean> {
+		if (!this.daemon) return false;
 		this.streamingText = '';
 		this.streamingToolActivity = [];
 		this.streamingStatus = 'Starting triage...';
@@ -293,12 +307,14 @@ export class ReviewState {
 					? 'Sending your feedback and changes to the ACP agent.'
 					: 'Running ASH triage locally.'
 			});
+			return true;
 		} catch (err) {
 			this.streamingStatus = null;
 			toaster.error({
 				title: 'Could not start triage',
 				description: err instanceof Error ? err.message : String(err)
 			});
+			return false;
 		}
 	}
 
@@ -331,10 +347,13 @@ export class ReviewState {
 		}
 	}
 
-	async sendChatMessage(message: string, opts: { fresh?: boolean; takeover?: boolean } = {}) {
-		if (!this.daemon) return;
+	async sendChatMessage(
+		message: string,
+		opts: { fresh?: boolean; takeover?: boolean } = {}
+	): Promise<boolean> {
+		if (!this.daemon) return false;
 		const trimmed = message.trim();
-		if (!trimmed) return;
+		if (!trimmed) return false;
 		this.streamingText = '';
 		this.streamingToolActivity = [];
 		this.streamingStatus = 'Sending message...';
@@ -346,12 +365,14 @@ export class ReviewState {
 				...opts
 			});
 			this.activeChatJob = res.job;
+			return true;
 		} catch (err) {
 			this.streamingStatus = null;
 			toaster.error({
 				title: 'Could not send message',
 				description: err instanceof Error ? err.message : String(err)
 			});
+			return false;
 		}
 	}
 
@@ -384,6 +405,54 @@ export class ReviewState {
 			});
 		} finally {
 			this.demoBusy = false;
+		}
+	}
+
+	async cancelJob(jobId: string) {
+		if (!this.daemon) return;
+		try {
+			await cancelDaemonJob(this.daemon.daemonUrl, this.daemon.daemonToken, jobId);
+			if (this.activeCheckJob?.id === jobId) this.activeCheckJob = null;
+			if (this.activeTriageJob?.id === jobId) {
+				this.activeTriageJob = null;
+				this.streamingText = '';
+				this.streamingToolActivity = [];
+				this.streamingStatus = null;
+			}
+			if (this.activeChatJob?.id === jobId) {
+				this.activeChatJob = null;
+				this.streamingText = '';
+				this.streamingToolActivity = [];
+				this.streamingStatus = null;
+			}
+			toaster.info({ title: 'Job cancelled' });
+		} catch (err) {
+			toaster.error({
+				title: 'Could not cancel job',
+				description: err instanceof Error ? err.message : String(err)
+			});
+		}
+	}
+
+	async clearProjectCache(): Promise<{ ok: boolean }> {
+		if (!this.daemon) return { ok: false };
+		try {
+			await clearDaemonCache(this.daemon.daemonUrl, this.daemon.daemonToken, {
+				programSlug: this.programSlug,
+				projectId: this.projectId
+			});
+			this.localAudit = null;
+			this.localRecommendation = null;
+			this.localDemoRecipe = null;
+			this.acpChecks = [];
+			this.acpSessions = [];
+			return { ok: true };
+		} catch (err) {
+			toaster.error({
+				title: 'Could not clear local daemon cache',
+				description: err instanceof Error ? err.message : String(err)
+			});
+			return { ok: false };
 		}
 	}
 

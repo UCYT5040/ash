@@ -173,53 +173,60 @@
 			bind:this={addFormEl}
 			method="POST"
 			action="{basePath}?/addComment"
-			class="border-surface-200-800 space-y-2 border-t pt-4"
-			use:enhance={() => {
+			class="border-surface-200-800 space-y-1.5 border-t pt-4"
+			use:enhance={({ formData }) => {
+				const submitted = newBody;
+				formData.set('body', submitted);
+				newBody = '';
 				adding = true;
 				return async ({ result, update }) => {
 					await update({ reset: false });
 					adding = false;
 					if (result.type === 'success') {
-						newBody = '';
 						toaster.success({ title: 'Comment added' });
-					} else if (result.type === 'failure') {
+					} else {
+						if (!newBody) newBody = submitted;
 						toaster.error({
 							title: 'Could not post comment',
-							description: String(result.data?.error ?? 'Failed to add comment.')
+							description:
+								result.type === 'failure'
+									? String(result.data?.error ?? 'Failed to add comment.')
+									: 'Network or server error while posting comment.'
 						});
 					}
 				};
 			}}
 		>
-			<label class="label space-y-1.5">
-				<span class="label-text text-xs font-medium">Add an internal comment</span>
+			<label for="new-reviewer-comment" class="label-text text-xs font-medium">
+				Add an internal comment
+			</label>
+			<div
+				class="border-surface-300-700 bg-surface-50-950/60 focus-within:border-primary-500 flex items-end gap-2 rounded-xl border p-1.5 pl-3 transition-colors"
+			>
 				<textarea
+					id="new-reviewer-comment"
 					name="body"
-					rows="3"
-					class="textarea w-full text-sm"
+					rows="2"
+					class="min-h-9 flex-1 resize-none border-0 bg-transparent py-1.5 text-sm outline-none placeholder:text-surface-500 focus:ring-0"
 					placeholder="Share context for other reviewers (Ctrl/Cmd+Enter to post)…"
 					bind:value={newBody}
 					onkeydown={handleComposerKeydown}
 				></textarea>
-			</label>
-			<div class="flex items-center justify-between gap-2">
-				<span class="text-surface-500 text-xs">
-					Never sent to the maker or Ari.
-				</span>
 				<button
 					type="submit"
-					class="btn preset-filled-primary-500"
+					class="btn-icon preset-filled-primary-500 h-9 w-9 shrink-0 rounded-full"
+					aria-label="Post comment"
+					title="Post comment (Ctrl/Cmd+Enter)"
 					disabled={adding || !newBody.trim()}
 				>
 					{#if adding}
 						<LoaderCircle class="h-4 w-4 animate-spin" />
-						<span>Posting…</span>
 					{:else}
 						<Send class="h-4 w-4" />
-						<span>Post comment</span>
 					{/if}
 				</button>
 			</div>
+			<p class="text-surface-500 text-xs">Never sent to the maker or Ari.</p>
 		</form>
 	</div>
 </StageCard>

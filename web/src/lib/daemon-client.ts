@@ -433,7 +433,7 @@ export interface DaemonJobSummary {
 	source: 'manual' | 'background';
 	programSlug: string;
 	projectId: string;
-	status: 'queued' | 'running' | 'completed' | 'failed' | 'skipped';
+	status: 'queued' | 'running' | 'completed' | 'failed' | 'skipped' | 'cancelled';
 	startedAt: string;
 	finishedAt: string | null;
 	error: string | null;
@@ -472,9 +472,51 @@ export function listDaemonJobs(
 export function startTriageJob(
 	baseUrl: string,
 	token: string,
-	body: { programSlug: string; projectId: string; takeover?: boolean; fresh?: boolean; feedbackPrompt?: string }
+	body: {
+		programSlug: string;
+		projectId: string;
+		takeover?: boolean;
+		fresh?: boolean;
+		noCache?: boolean;
+		forceAcp?: boolean;
+		feedbackPrompt?: string;
+	}
 ): Promise<{ ok: true; job: DaemonJobSummary }> {
 	return daemonFetch<{ ok: true; job: DaemonJobSummary }>(baseUrl, '/api/triage/run', {
+		method: 'POST',
+		token,
+		body
+	});
+}
+
+export function cancelDaemonJob(
+	baseUrl: string,
+	token: string,
+	jobId: string
+): Promise<{ ok: true; job: DaemonJobSummary }> {
+	return daemonFetch<{ ok: true; job: DaemonJobSummary }>(
+		baseUrl,
+		`/api/jobs/${encodeURIComponent(jobId)}/cancel`,
+		{ method: 'POST', token }
+	);
+}
+
+export function clearDaemonCache(
+	baseUrl: string,
+	token: string,
+	body: { programSlug?: string; projectId?: string } = {}
+): Promise<{
+	ok: true;
+	scope: 'project' | 'all';
+	deleted: {
+		audits: number;
+		sessions: number;
+		recommendations: number;
+		checks: number;
+		recipes: number;
+	};
+}> {
+	return daemonFetch(baseUrl, '/api/cache/clear', {
 		method: 'POST',
 		token,
 		body

@@ -3,7 +3,7 @@ import { fail } from '@sveltejs/kit';
 import type { Actions } from './$types';
 import { getDb } from '#lib/server/db';
 import { requireAuthenticatedReviewer } from '#lib/server/guard';
-import { saveHumanReviewDraft } from '#lib/server/review';
+import { recordDraftSentToAri, saveHumanReviewDraft } from '#lib/server/review';
 
 const VALID_DECISIONS = new Set<string>(['approved', 'changes', 'rejected']);
 
@@ -22,6 +22,7 @@ export const actions: Actions = {
 		const technicalFeatures = String(formData.get('technicalFeatures') ?? '');
 		const deflationReason = String(formData.get('deflationReason') ?? '');
 		const recommendationId = String(formData.get('recommendationId') ?? '').trim() || undefined;
+		const projectTitle = String(formData.get('projectTitle') ?? '').trim() || null;
 
 		let deflateSeconds: number | null = null;
 		const rawDeflate = String(formData.get('deflateSeconds') ?? '').trim();
@@ -50,6 +51,7 @@ export const actions: Actions = {
 		const review = saveHumanReviewDraft(db, {
 			programSlug: params.program,
 			projectId: params.id,
+			projectTitle,
 			reviewerId,
 			decision,
 			note,
@@ -62,5 +64,40 @@ export const actions: Actions = {
 		});
 
 		return { ok: true, review };
+	},
+	recordSentToAri: async ({ locals, params, request }) => {
+		const { reviewerId } = await requireAuthenticatedReviewer(locals, request);
+		const formData = await request.formData();
+
+		const rawDecision = String(formData.get('decision') ?? '').trim();
+		const decision = (VALID_DECISIONS.has(rawDecision)
+			? rawDecision
+			: 'approved') as RecommendationDecision;
+		const recommendationId = String(formData.get('recommendationId') ?? '').trim() || undefined;
+		const projectTitle = String(formData.get('projectTitle') ?? '').trim() || null;
+		const ariUrl = String(formData.get('ariUrl') ?? '').trim() || undefined;
+
+		let deflateSeconds: number | null = null;
+		const rawDeflate = String(formData.get('deflateSeconds') ?? '').trim();
+		if (rawDeflate !== '') {
+			const parsed = Number.parseInt(rawDeflate, 10);
+			if (Number.isFinite(parsed) && parsed >= 0) {
+				deflateSeconds = parsed;
+			}
+		}
+
+		const db = await getDb();
+		recordDraftSentToAri(db, {
+			programSlug: params.program,
+			projectId: params.id,
+			reviewerId,
+			decision,
+			recommendationId,
+			deflateSeconds,
+			ariUrl,
+			projectTitle
+		});
+
+		return { ok: true };
 	}
 };

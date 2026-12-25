@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { RotateCcw, Square } from '@lucide/svelte';
 	import LocalDaemonBanner from '#lib/components/queue/LocalDaemonBanner.svelte';
 	import AcpChatPane from '#lib/components/review/AcpChatPane.svelte';
 	import FeedbackRetriagePanel from '#lib/components/review/FeedbackRetriagePanel.svelte';
@@ -51,22 +52,9 @@
 	);
 
 	const busy = $derived(Boolean(review.activeTriageJob || review.activeChatJob));
-
-	let probedProjectKey = $state('');
-	$effect(() => {
-		const key = `${data.programSlug}/${data.projectId}`;
-		if (
-			review.daemon &&
-			review.acpConfigured &&
-			review.acpAvailableCommands.length === 0 &&
-			!review.loadingProject &&
-			!busy &&
-			probedProjectKey !== key
-		) {
-			probedProjectKey = key;
-			void review.probeCommands(true);
-		}
-	});
+	const isDeterministicWithoutAcp = $derived(
+		effectiveRec?.source === 'deterministic' && mergedSessions.length === 0
+	);
 
 	async function saveFeedback(next: ReviewFeedbackState) {
 		const fd = new FormData();
@@ -79,28 +67,72 @@
 		toaster.info({ title: 'Feedback cleared' });
 	}
 
-	async function sendFeedbackAndRetriage(overallComment: string) {
-		const nextFeedback: ReviewFeedbackState = {
-			...data.feedback,
-			overallComment
-		};
-		await saveFeedback(nextFeedback);
-
+	async function sendFeedbackAndRetriage(overallComment: string): Promise<boolean> {
 		const prompt = buildFeedbackRetriagePrompt({
 			summaryItems,
 			overallComment
 		});
-		if (!prompt.trim()) {
-			await review.runTriage();
-			return;
+		const ok = await review.runTriage({
+			...(prompt.trim() ? { feedbackPrompt: prompt } : {}),
+			...(isDeterministicWithoutAcp ? { forceAcp: true } : {})
+		});
+		if (!ok) {
+			return false;
 		}
-		await review.runTriage({ feedbackPrompt: prompt });
+		if (overallComment.trim()) {
+			await saveFeedback({ ...data.feedback, overallComment: '' });
+		}
+		return true;
+	}
+	async function freshRetriage() {
+		await review.clearProjectCache();
+		await submitEnhancedAction(`${basePath}?/clearCache`, new FormData());
+		await review.runTriage({ fresh: true, noCache: true, forceAcp: true });
 	}
 </script>
 
 <div class="flex h-[calc(100dvh-3rem)] flex-col gap-3 overflow-hidden lg:h-[calc(100dvh-5rem)]">
 	<div class="shrink-0 space-y-2">
-		<h1 class="text-xl font-bold tracking-tight">ACP</h1>
+		<div class="flex flex-wrap items-center justify-between gap-2">
+			<h1 class="text-xl font-bold tracking-tight">ACP</h1>
+			<div class="flex flex-wrap items-center gap-2">
+				{#if busy}
+					{@const activeId = review.activeTriageJob?.id ?? review.activeChatJob?.id}
+					{#if activeId}
+						<button
+							type="button"
+							class="btn btn-sm preset-tonal-error"
+							onclick={() => void review.cancelJob(activeId)}
+						>
+							<Square class="h-3.5 w-3.5" />
+							<span>Cancel</span>
+						</button>
+					{/if}
+				{:else if review.daemon}
+					<button
+						type="button"
+						class="btn btn-sm preset-tonal-surface"
+						onclick={() => void freshRetriage()}
+						title="Clear cached audit/ACP session and start a fresh ACP triage"
+					>
+						<RotateCcw class="h-3.5 w-3.5" />
+						<span>Fresh re-triage</span>
+					</button>
+				{/if}
+			</div>
+		</div>
+
+		{#if isDeterministicWithoutAcp}
+			<div
+				class="card border-warning-500/30 bg-warning-500/10 flex flex-wrap items-center justify-between gap-2 border px-3.5 py-2 text-xs"
+			>
+				<span>
+					<strong>ACP did not run.</strong> This submission received a deterministic rejection from
+					failed blocking static checks. Add an optional comment below and run ACP if you think a
+					blocking check was wrong or want a full review.
+				</span>
+			</div>
+		{/if}
 
 		{#if !review.daemon}
 			<LocalDaemonBanner
@@ -126,10 +158,11 @@
 			probingCommands={review.probingCommands}
 			canSend={Boolean(review.daemon)}
 			{busy}
+			skippedForDeterministic={isDeterministicWithoutAcp}
 			streamingText={review.streamingText}
 			streamingToolActivity={review.streamingToolActivity}
 			streamingStatus={review.streamingStatus}
-			onSendMessage={(msg, opts) => void review.sendChatMessage(msg, opts)}
+			onSendMessage={(msg, opts) => review.sendChatMessage(msg, opts)}
 			onProbeCommands={() => void review.probeCommands(false)}
 		/>
 	</div>
@@ -140,6 +173,8 @@
 			feedback={data.feedback}
 			canSend={Boolean(review.daemon)}
 			{busy}
+			allowEmptyRun={isDeterministicWithoutAcp}
+			buttonLabel={isDeterministicWithoutAcp ? 'Run ACP triage' : 'Send feedback & re-triage'}
 			onSaveOverallComment={(comment) =>
 				saveFeedback({ ...data.feedback, overallComment: comment })}
 			onSendFeedbackRetriage={sendFeedbackAndRetriage}

@@ -2,9 +2,17 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { DaemonPairingPayloadSchema, DEFAULT_DAEMON_PORT } from '@ash/shared';
 import { and, desc, eq } from 'drizzle-orm';
 import { z } from 'zod';
+import { logActivity } from './activity';
 import { issueReviewerToken, revokeReviewerToken } from './auth';
 import type { CoordinatorDb } from './db';
-import { daemonOnboardingDrafts, daemons, programNames, user, userDaemonLinks } from './db/schema';
+import {
+	daemonLeases,
+	daemonOnboardingDrafts,
+	daemons,
+	programNames,
+	user,
+	userDaemonLinks
+} from './db/schema';
 
 export const DEFAULT_LOCAL_DAEMON_URL = `http://127.0.0.1:${DEFAULT_DAEMON_PORT}`;
 export const ONLINE_THRESHOLD_MS = 90_000;
@@ -725,4 +733,104 @@ export function listDaemonsForDirectory(
 	});
 
 	return items;
+}
+
+export interface DaemonSettingsData {
+	daemon: DaemonDirectoryItem;
+	link: UserDaemonLink | null;
+	programNames: Record<string, string>;
+}
+
+export function getDaemonForSettings(
+	db: CoordinatorDb,
+	daemonId: string,
+	userId: string,
+	reviewerId: string,
+	now: Date = new Date()
+): DaemonSettingsData | null {
+	const row = db.select().from(daemons).where(eq(daemons.daemonId, daemonId)).get();
+	if (!row || row.reviewerId !== reviewerId) return null;
+
+	const programNameRows = db.select().from(programNames).all();
+	const progMap: Record<string, string> = {};
+	for (const p of programNameRows) {
+		progMap[p.programId] = p.name;
+	}
+
+	let programs: string[] = [];
+	try {
+		const parsed = JSON.parse(row.programsJson) as unknown;
+		if (Array.isArray(parsed)) {
+			programs = parsed.filter((p): p is string => typeof p === 'string');
+		}
+	} catch {
+		programs = [];
+	}
+
+	const owner = db.select({ name: user.name, email: user.email }).from(user).where(eq(user.id, userId)).get();
+	const lastSeenMs = Date.parse(row.lastSeenAt);
+	const online = Number.isFinite(lastSeenMs) && now.getTime() - lastSeenMs <= ONLINE_THRESHOLD_MS;
+
+	const link =
+		db
+			.select()
+			.from(userDaemonLinks)
+			.where(and(eq(userDaemonLinks.userId, userId), eq(userDaemonLinks.daemonId, daemonId)))
+			.get() ?? null;
+
+	return {
+		daemon: {
+			daemonId: row.daemonId,
+			reviewerId: row.reviewerId,
+			ownerName: owner?.name || row.reviewerId,
+			ownerEmail: owner?.email ?? null,
+			isMine: true,
+			online,
+			platform: row.platform,
+			version: row.version,
+			sandboxMode: row.sandboxMode,
+			programs,
+			programEntries: programs.map((id) => ({ id, name: progMap[id] ?? id })),
+			registeredAt: row.registeredAt,
+			lastSeenAt: row.lastSeenAt
+		},
+		link,
+		programNames: progMap
+	};
+}
+
+export function unregisterDaemon(
+	db: CoordinatorDb,
+	daemonId: string,
+	userId: string,
+	reviewerId: string,
+	now: Date = new Date()
+): { ok: true } | { ok: false; error: string } {
+	const existing = db.select().from(daemons).where(eq(daemons.daemonId, daemonId)).get();
+	if (!existing) return { ok: false, error: 'Daemon not found.' };
+	if (existing.reviewerId !== reviewerId) {
+		return { ok: false, error: 'You can only unregister your own daemons.' };
+	}
+
+	db.transaction((tx) => {
+		tx.delete(daemonLeases).where(eq(daemonLeases.daemonId, daemonId)).run();
+		tx.delete(userDaemonLinks)
+			.where(and(eq(userDaemonLinks.userId, userId), eq(userDaemonLinks.daemonId, daemonId)))
+			.run();
+		tx.delete(daemons).where(eq(daemons.daemonId, daemonId)).run();
+	});
+
+	logActivity(
+		db,
+		{
+			reviewerId,
+			action: 'daemon.unregistered',
+			targetType: 'daemon',
+			targetId: daemonId,
+			details: { platform: existing.platform, version: existing.version }
+		},
+		now
+	);
+
+	return { ok: true };
 }

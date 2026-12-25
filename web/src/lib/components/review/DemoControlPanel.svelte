@@ -9,6 +9,7 @@
 		LoaderCircle,
 		Play,
 		Save,
+		Send,
 		Square,
 		XCircle
 	} from '@lucide/svelte';
@@ -23,6 +24,7 @@
 		feedback: ReviewFeedbackState;
 		canControl: boolean;
 		busy: boolean;
+		triageRunning?: boolean;
 		onLaunch: (overrides: {
 			launchMode?: 'browser' | 'terminal' | 'gui' | 'none';
 			url?: string;
@@ -33,6 +35,7 @@
 		}) => void;
 		onStop: () => void;
 		onSaveFeedback: (next: ReviewFeedbackState) => Promise<void>;
+		onSendFeedbackToAcp?: (next: ReviewFeedbackState) => Promise<boolean | void>;
 	}
 
 	let {
@@ -42,9 +45,11 @@
 		feedback,
 		canControl,
 		busy,
+		triageRunning = false,
 		onLaunch,
 		onStop,
-		onSaveFeedback
+		onSaveFeedback,
+		onSendFeedbackToAcp
 	}: Props = $props();
 
 	let showOverrides = $state(false);
@@ -57,19 +62,38 @@
 	let demoOutcome = $state<DemoOutcome | null>(feedback.demo.outcome ?? null);
 	let demoComment = $state(feedback.demo.comment ?? '');
 	let savingFeedback = $state(false);
+	let sendingToAcp = $state(false);
+
+	const hasDemoFeedback = $derived(Boolean(demoOutcome || demoComment.trim()));
+
+	function buildNextFeedback(): ReviewFeedbackState {
+		return {
+			...feedback,
+			demo: {
+				...(demoOutcome ? { outcome: demoOutcome } : {}),
+				...(demoComment.trim() ? { comment: demoComment.trim() } : {})
+			}
+		};
+	}
 
 	async function saveDemoFeedback() {
 		savingFeedback = true;
 		try {
-			await onSaveFeedback({
-				...feedback,
-				demo: {
-					...(demoOutcome ? { outcome: demoOutcome } : {}),
-					...(demoComment.trim() ? { comment: demoComment.trim() } : {})
-				}
-			});
+			await onSaveFeedback(buildNextFeedback());
 		} finally {
 			savingFeedback = false;
+		}
+	}
+
+	async function sendDemoFeedbackNow() {
+		if (!onSendFeedbackToAcp || !canControl || triageRunning || savingFeedback || sendingToAcp || !hasDemoFeedback) {
+			return;
+		}
+		sendingToAcp = true;
+		try {
+			await onSendFeedbackToAcp(buildNextFeedback());
+		} finally {
+			sendingToAcp = false;
 		}
 	}
 
@@ -275,7 +299,7 @@
 
 	<StageCard
 		title="Demo Feedback"
-		description="Record how the demo ran. Included when you send feedback & re-triage from the ACP page."
+		description="Record how the demo ran. Save for later or send straight to ACP to re-triage."
 	>
 		<div class="space-y-4">
 			<div class="grid gap-3 sm:grid-cols-3">
@@ -319,11 +343,11 @@
 				></textarea>
 			</label>
 
-			<div class="flex justify-end">
+			<div class="flex flex-wrap justify-end gap-2">
 				<button
 					type="button"
-					class="btn btn-sm preset-filled-primary-500"
-					disabled={savingFeedback}
+					class="btn btn-sm preset-tonal-surface"
+					disabled={savingFeedback || sendingToAcp}
 					onclick={() => void saveDemoFeedback()}
 				>
 					{#if savingFeedback}
@@ -331,7 +355,31 @@
 						<span>Saving...</span>
 					{:else}
 						<Save class="h-3.5 w-3.5" />
-						<span>Save feedback</span>
+						<span>Save for later</span>
+					{/if}
+				</button>
+				<button
+					type="button"
+					class="btn btn-sm preset-filled-primary-500"
+					disabled={!canControl ||
+						!onSendFeedbackToAcp ||
+						triageRunning ||
+						savingFeedback ||
+						sendingToAcp ||
+						!hasDemoFeedback}
+					title={!canControl
+						? 'Connect your local daemon to send feedback to ACP'
+						: !hasDemoFeedback
+							? 'Pick a demo outcome or add a note first'
+							: 'Save demo feedback and re-triage with ACP now'}
+					onclick={() => void sendDemoFeedbackNow()}
+				>
+					{#if sendingToAcp || triageRunning}
+						<LoaderCircle class="h-3.5 w-3.5 animate-spin" />
+						<span>{sendingToAcp ? 'Sending...' : 'Running...'}</span>
+					{:else}
+						<Send class="h-3.5 w-3.5" />
+						<span>Send to ACP</span>
 					{/if}
 				</button>
 			</div>

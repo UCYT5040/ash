@@ -26,10 +26,11 @@
 		probingCommands?: boolean;
 		canSend: boolean;
 		busy: boolean;
+		skippedForDeterministic?: boolean;
 		streamingText: string;
 		streamingToolActivity: string[];
 		streamingStatus: string | null;
-		onSendMessage: (message: string, opts?: { fresh?: boolean }) => void;
+		onSendMessage: (message: string, opts?: { fresh?: boolean }) => Promise<boolean> | void;
 		onProbeCommands?: () => void;
 	}
 
@@ -42,6 +43,7 @@
 		probingCommands = false,
 		canSend,
 		busy,
+		skippedForDeterministic = false,
 		streamingText,
 		streamingToolActivity,
 		streamingStatus,
@@ -153,13 +155,22 @@
 		onSendMessage(`/${cmd.name}`);
 	}
 
-	function handleSubmit() {
+	async function handleSubmit() {
 		if (!canSend || busy || !messageInput.trim()) return;
 		const text = messageInput.trim();
 		messageInput = '';
 		paletteIndex = 0;
 		stickToBottom = true;
-		onSendMessage(text);
+		try {
+			const ok = await onSendMessage(text);
+			if (ok === false && !messageInput) {
+				messageInput = text;
+			}
+		} catch {
+			if (!messageInput) {
+				messageInput = text;
+			}
+		}
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
@@ -288,10 +299,19 @@
 			{#if !busy}
 				<div class="text-surface-500 flex h-full flex-col items-center justify-center gap-2 py-8 text-center text-sm">
 					<Bot class="h-7 w-7 opacity-60" />
-					<p>No agent messages yet.</p>
-					<p class="max-w-xs text-xs">
-						Send a message below, or submit feedback from the panel underneath to start a re-triage.
-					</p>
+					{#if skippedForDeterministic}
+						<p class="font-medium">ACP did not run</p>
+						<p class="max-w-sm text-xs">
+							This submission was deterministically rejected by failed blocking static checks to
+							save tokens. Add an optional comment below and click <strong>Run ACP triage</strong>,
+							or send a chat message here to inspect it with ACP.
+						</p>
+					{:else}
+						<p>No agent messages yet.</p>
+						<p class="max-w-xs text-xs">
+							Send a message below, or submit feedback from the panel underneath to start a re-triage.
+						</p>
+					{/if}
 				</div>
 			{/if}
 		{:else}
@@ -474,11 +494,13 @@
 			</div>
 		{/if}
 
-		<div class="flex items-end gap-2">
+		<div
+			class="border-surface-300-700 bg-surface-50-950/60 focus-within:border-primary-500 flex items-end gap-2 rounded-xl border p-1.5 pl-3 transition-colors"
+		>
 			<textarea
 				bind:this={textareaEl}
 				rows="2"
-				class="textarea flex-1 resize-none text-sm"
+				class="min-h-9 flex-1 resize-none border-0 bg-transparent py-1.5 text-sm outline-none placeholder:text-surface-500 focus:ring-0"
 				placeholder={canSend
 					? 'Message the agent or type / for ACP commands... (Enter to send)'
 					: 'Connect your local daemon to message the agent'}
@@ -488,16 +510,17 @@
 			></textarea>
 			<button
 				type="button"
-				class="btn preset-filled-primary-500 h-10 shrink-0"
+				class="btn-icon preset-filled-primary-500 h-9 w-9 shrink-0 rounded-full"
+				aria-label="Send message"
+				title="Send message (Enter)"
 				disabled={!canSend || busy || !messageInput.trim()}
-				onclick={handleSubmit}
+				onclick={() => void handleSubmit()}
 			>
 				{#if busy}
 					<LoaderCircle class="h-4 w-4 animate-spin" />
 				{:else}
 					<Send class="h-4 w-4" />
 				{/if}
-				<span>Send</span>
 			</button>
 		</div>
 	</div>

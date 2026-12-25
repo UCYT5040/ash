@@ -28,7 +28,12 @@ import {
 	saveProgramReviewGuide,
 	saveReviewerStyleProfile
 } from '../src/lib/server/learning';
-import { upsertProgramNames } from '../src/lib/server/onboarding';
+import {
+	getDaemonForSettings,
+	unregisterDaemon,
+	upsertProgramNames,
+	upsertUserDaemonLink
+} from '../src/lib/server/onboarding';
 import { loadReviewerPreferences, saveReviewerPreferences } from '../src/lib/server/preferences';
 import {
 	addReviewerComment,
@@ -38,9 +43,11 @@ import {
 	listReviewerComments,
 	loadReviewFeedback,
 	loadReviewLayoutData,
+	recordDraftSentToAri,
 	saveHumanReviewDraft,
 	saveReviewFeedback
 } from '../src/lib/server/review';
+import { loadDashboardHomeStats } from '../src/lib/server/stats';
 
 function makeTestDb() {
 	const sqlite = new Database(':memory:');
@@ -653,6 +660,143 @@ describe('review service', () => {
 			expect(actions).toContain('comment.created');
 			expect(actions).toContain('comment.edited');
 			expect(actions).toContain('comment.deleted');
+		} finally {
+			sqlite.close();
+		}
+	});
+
+	test('logs draft.saved (even accepted), projectTitle, draft.sent_to_ari, stats, cache clear, and daemon unregister', () => {
+		const { sqlite, db, now } = makeTestDb();
+		try {
+			const coordinator = new CoordinatorService(db);
+			coordinator.saveRecommendation({
+				recommendation: {
+					recommendationId: 'rec-log-1',
+					projectId: 'proj-log',
+					programSlug: 'prog-a',
+					commitSha: 'aaaaaaa',
+					sessionId: 'sess-log-1',
+					createdAt: now.toISOString(),
+					decision: 'approved',
+					summary: 'Great build',
+					draftNote: 'Awesome work!',
+					internalNote: 'Verified locally.',
+					technicalFeatures: 'SvelteKit + SQLite.',
+					demoExpectation: 'works',
+					flagDispositions: []
+				},
+				session: {
+					sessionId: 'sess-log-1',
+					acpSessionId: null,
+					programSlug: 'prog-a',
+					projectId: 'proj-log',
+					ownerReviewerId: 'U_ME',
+					ownerDaemonId: 'd-me',
+					status: 'completed',
+					createdAt: now.toISOString(),
+					updatedAt: now.toISOString()
+				}
+			});
+
+			// Unedited acceptance still emits draft.saved.
+			saveHumanReviewDraft(
+				db,
+				{
+					programSlug: 'prog-a',
+					projectId: 'proj-log',
+					projectTitle: 'Pixel Quest',
+					reviewerId: 'U_ME',
+					decision: 'approved',
+					note: 'Awesome work!',
+					audit: 'Verified locally.',
+					technicalFeatures: 'SvelteKit + SQLite.',
+					recommendationId: 'rec-log-1'
+				},
+				now
+			);
+			saveHumanReviewDraft(
+				db,
+				{
+					programSlug: 'prog-a',
+					projectId: 'proj-log',
+					projectTitle: 'Pixel Quest',
+					reviewerId: 'U_ME',
+					decision: 'approved',
+					note: 'Awesome work! Really polished.',
+					audit: 'Verified locally.',
+					technicalFeatures: 'SvelteKit + SQLite.',
+					recommendationId: 'rec-log-1'
+				},
+				new Date(now.getTime() + 5_000)
+			);
+			recordDraftSentToAri(
+				db,
+				{
+					programSlug: 'prog-a',
+					projectId: 'proj-log',
+					projectTitle: 'Pixel Quest',
+					reviewerId: 'U_ME',
+					decision: 'approved',
+					recommendationId: 'rec-log-1',
+					ariUrl: 'https://ari.hackclub.com/p/prog-a/review/proj-log'
+				},
+				new Date(now.getTime() + 10_000)
+			);
+
+			const edits = listReviewerEditLogs(db, 'U_ME');
+			expect(edits[0]?.projectTitle).toBe('Pixel Quest');
+
+			const actActions = db
+				.select()
+				.from(schema.activityLogs)
+				.all()
+				.map((r) => r.action);
+			expect(actActions).toContain('draft.saved');
+			expect(actActions).toContain('draft.edited');
+			expect(actActions).toContain('draft.sent_to_ari');
+
+			db.insert(schema.daemons)
+				.values({
+					daemonId: 'd-me',
+					reviewerId: 'U_ME',
+					version: '0.1.0',
+					platform: 'linux',
+					sandboxMode: 'podman',
+					programsJson: '["prog-a"]',
+					registeredAt: now.toISOString(),
+					lastSeenAt: now.toISOString()
+				})
+				.run();
+			upsertUserDaemonLink(db, {
+				userId: 'u1',
+				daemonId: 'd-me',
+				daemonUrl: 'http://127.0.0.1:4290',
+				daemonToken: 'ash_dm_test'
+			});
+
+			const stats = loadDashboardHomeStats(db, { userId: 'u1', reviewerId: 'U_ME' }, now);
+			expect(stats.triaged.totalProjects).toBe(1);
+			expect(stats.triaged.approved).toBe(1);
+			expect(stats.myReviews.total).toBe(1);
+			expect(stats.myReviews.sentToAriByMe).toBe(1);
+			expect(stats.daemons.online).toBe(1);
+			expect(stats.recentActivity.length).toBeGreaterThanOrEqual(3);
+
+			// Clear project cache preserves humanReviews & activityLogs.
+			const cleared = coordinator.clearProjectCache('prog-a', 'proj-log');
+			expect(cleared.sessions).toBe(1);
+			expect(cleared.recommendations).toBe(1);
+			expect(db.select().from(schema.humanReviews).all()).toHaveLength(1);
+			expect(db.select().from(schema.activityLogs).all().length).toBeGreaterThanOrEqual(3);
+
+			// Daemon settings lookup & unregister enforce ownership.
+			expect(getDaemonForSettings(db, 'd-me', 'u1', 'U_OTHER')).toBeNull();
+			expect(getDaemonForSettings(db, 'd-me', 'u1', 'U_ME')?.link?.daemonUrl).toBe(
+				'http://127.0.0.1:4290'
+			);
+			expect(unregisterDaemon(db, 'd-me', 'u1', 'U_OTHER').ok).toBe(false);
+			expect(unregisterDaemon(db, 'd-me', 'u1', 'U_ME', now).ok).toBe(true);
+			expect(getDaemonForSettings(db, 'd-me', 'u1', 'U_ME')).toBeNull();
 		} finally {
 			sqlite.close();
 		}

@@ -20,6 +20,12 @@
 				description: 'Your local daemon is now connected and visible in the directory.'
 			});
 			replaceState('/dashboard/daemons', {});
+		} else if (page.url.searchParams.get('unregistered') === '1') {
+			toaster.info({
+				title: 'Daemon unregistered',
+				description: 'The daemon has been removed from the directory.'
+			});
+			replaceState('/dashboard/daemons', {});
 		}
 	});
 </script>

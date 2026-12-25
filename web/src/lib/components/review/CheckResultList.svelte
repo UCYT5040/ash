@@ -14,7 +14,10 @@
 		MinusCircle,
 		Play,
 		RefreshCw,
+		RotateCcw,
 		ShieldAlert,
+		Square,
+		Trash2,
 		XCircle
 	} from '@lucide/svelte';
 	import StageCard from '#lib/components/daemon/StageCard.svelte';
@@ -34,8 +37,14 @@
 		canRunActions: boolean;
 		checksRunning: boolean;
 		triageRunning: boolean;
+		activeCheckJobId?: string | null;
+		activeTriageJobId?: string | null;
+		acpHref?: string;
 		onRunChecks: () => void;
 		onRunTriage: () => void;
+		onFreshRetriage?: () => void;
+		onClearCache?: () => void;
+		onCancelJob?: (jobId: string) => void;
 		onSaveFeedback: (next: ReviewFeedbackState) => Promise<void>;
 	}
 
@@ -48,8 +57,14 @@
 		canRunActions,
 		checksRunning,
 		triageRunning,
+		activeCheckJobId = null,
+		activeTriageJobId = null,
+		acpHref,
 		onRunChecks,
 		onRunTriage,
+		onFreshRetriage,
+		onClearCache,
+		onCancelJob,
 		onSaveFeedback
 	}: Props = $props();
 
@@ -192,36 +207,101 @@
 		</div>
 
 		<div class="flex flex-wrap items-center gap-2">
-			<button
-				type="button"
-				class="btn btn-sm preset-tonal-surface"
-				disabled={!canRunActions || checksRunning}
-				onclick={onRunChecks}
-			>
-				{#if checksRunning}
-					<LoaderCircle class="h-3.5 w-3.5 animate-spin" />
-					<span>Running checks...</span>
-				{:else}
-					<RefreshCw class="h-3.5 w-3.5" />
-					<span>Re-run checks</span>
-				{/if}
-			</button>
-			<button
-				type="button"
-				class="btn btn-sm preset-filled-primary-500"
-				disabled={!canRunActions || triageRunning}
-				onclick={onRunTriage}
-			>
-				{#if triageRunning}
-					<LoaderCircle class="h-3.5 w-3.5 animate-spin" />
-					<span>Triaging...</span>
-				{:else}
-					<Play class="h-3.5 w-3.5" />
-					<span>{recommendation ? 'Re-triage' : 'Run triage'}</span>
-				{/if}
-			</button>
+			{#if onClearCache}
+				<button
+					type="button"
+					class="btn btn-sm preset-tonal-surface"
+					disabled={!canRunActions || checksRunning || triageRunning}
+					onclick={onClearCache}
+					title="Clear cached static audit and ACP session for this project"
+				>
+					<Trash2 class="h-3.5 w-3.5" />
+					<span>Clear cache</span>
+				</button>
+			{/if}
+			{#if checksRunning && activeCheckJobId && onCancelJob}
+				<button
+					type="button"
+					class="btn btn-sm preset-tonal-error"
+					onclick={() => onCancelJob(activeCheckJobId!)}
+				>
+					<Square class="h-3.5 w-3.5" />
+					<span>Cancel checks</span>
+				</button>
+			{:else}
+				<button
+					type="button"
+					class="btn btn-sm preset-tonal-surface"
+					disabled={!canRunActions || checksRunning}
+					onclick={onRunChecks}
+				>
+					{#if checksRunning}
+						<LoaderCircle class="h-3.5 w-3.5 animate-spin" />
+						<span>Running checks...</span>
+					{:else}
+						<RefreshCw class="h-3.5 w-3.5" />
+						<span>Re-run checks</span>
+					{/if}
+				</button>
+			{/if}
+			{#if onFreshRetriage && !triageRunning}
+				<button
+					type="button"
+					class="btn btn-sm preset-tonal-surface"
+					disabled={!canRunActions || checksRunning}
+					onclick={onFreshRetriage}
+					title="Clear cached audit/ACP session and re-triage from scratch"
+				>
+					<RotateCcw class="h-3.5 w-3.5" />
+					<span>Fresh re-triage</span>
+				</button>
+			{/if}
+			{#if triageRunning && activeTriageJobId && onCancelJob}
+				<button
+					type="button"
+					class="btn btn-sm preset-tonal-error"
+					onclick={() => onCancelJob(activeTriageJobId!)}
+				>
+					<Square class="h-3.5 w-3.5" />
+					<span>Cancel triage</span>
+				</button>
+			{:else}
+				<button
+					type="button"
+					class="btn btn-sm preset-filled-primary-500"
+					disabled={!canRunActions || triageRunning}
+					onclick={onRunTriage}
+				>
+					{#if triageRunning}
+						<LoaderCircle class="h-3.5 w-3.5 animate-spin" />
+						<span>Triaging...</span>
+					{:else}
+						<Play class="h-3.5 w-3.5" />
+						<span>{recommendation ? 'Re-triage' : 'Run triage'}</span>
+					{/if}
+				</button>
+			{/if}
 		</div>
 	</div>
+
+	{#if recommendation?.source === 'deterministic' && acpChecks.length === 0}
+		<div
+			class="card border-warning-500/30 bg-warning-500/10 flex flex-wrap items-center justify-between gap-3 border p-4 text-sm"
+		>
+			<div class="flex min-w-0 items-start gap-2.5">
+				<ShieldAlert class="text-warning-500 mt-0.5 h-4 w-4 shrink-0" />
+				<p class="text-xs">
+					<strong>Deterministic rejection — ACP did not run</strong> because one or more blocking
+					static checks failed.
+				</p>
+			</div>
+			{#if acpHref}
+				<a href={acpHref} class="btn btn-sm preset-tonal-warning shrink-0">
+					Open ACP tab to override or run ACP
+				</a>
+			{/if}
+		</div>
+	{/if}
 
 	{#if project && project.warnings.length > 0}
 		<StageCard title="Ari Warnings & Flags" description="Flags reported directly by Ari.">

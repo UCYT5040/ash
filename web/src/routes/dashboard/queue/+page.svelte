@@ -1,12 +1,14 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { LoaderCircle } from '@lucide/svelte';
+	import { Activity, LoaderCircle } from '@lucide/svelte';
 	import { invalidateAll, replaceState } from '$app/navigation';
 	import { page } from '$app/state';
+	import ActiveJobsPanel from '#lib/components/ActiveJobsPanel.svelte';
 	import LocalDaemonBanner from '#lib/components/queue/LocalDaemonBanner.svelte';
 	import QueueRow from '#lib/components/queue/QueueRow.svelte';
 	import QueueToolbar from '#lib/components/queue/QueueToolbar.svelte';
 	import {
+		cancelDaemonJob,
 		checkDaemonHealth,
 		DaemonClientError,
 		getAriPrograms,
@@ -92,7 +94,12 @@
 	let programState = $state<Record<string, ProgramPaginationState>>({});
 	let localProgramNames = $state<Record<string, string>>({});
 	let startingKeys = $state<Record<string, boolean>>({});
+	let showJobsPanel = $state(false);
 	let queueError = $state<string | null>(null);
+
+	const activeJobCount = $derived(
+		jobs.filter((j) => j.status === 'queued' || j.status === 'running').length
+	);
 
 	let view = $state<QueueViewTab>(parseInitialView() ?? 'all');
 	let userPickedView = $state(parseInitialView() !== null);
@@ -402,6 +409,30 @@
 		}
 	}
 
+	async function handleCancelJob(jobId: string) {
+		if (!daemon) return;
+		try {
+			const res = await cancelDaemonJob(daemon.daemonUrl, daemon.daemonToken, jobId);
+			jobs = jobs.map((j) => (j.id === res.job.id ? res.job : j));
+			toaster.info({ title: 'Job cancelled' });
+		} catch (err) {
+			toaster.error({
+				title: 'Could not cancel job',
+				description: err instanceof Error ? err.message : String(err)
+			});
+		}
+	}
+
+	async function refreshDaemonJobs() {
+		if (!daemon) return;
+		try {
+			const res = await listDaemonJobs(daemon.daemonUrl, daemon.daemonToken);
+			jobs = res.jobs;
+		} catch {
+			// Ignore transient error.
+		}
+	}
+
 	onMount(() => {
 		mounted = true;
 		void connectAndLoad();
@@ -412,13 +443,48 @@
 </script>
 
 <div class="space-y-6">
-	<header class="space-y-1">
-		<h1 class="text-2xl font-bold tracking-tight">Queue</h1>
-		<p class="text-surface-600-400 text-sm">
-			Live Ari submissions merged with ASH triage status and team leases across your enrolled
-			programs.
-		</p>
+	<header class="flex flex-wrap items-start justify-between gap-3">
+		<div class="space-y-1">
+			<h1 class="text-2xl font-bold tracking-tight">Queue</h1>
+			<p class="text-surface-600-400 text-sm">
+				Live Ari submissions merged with ASH triage status and team leases across your enrolled
+				programs.
+			</p>
+		</div>
+		{#if daemon}
+			<button
+				type="button"
+				class="btn btn-sm {activeJobCount > 0
+					? 'preset-tonal-primary'
+					: 'preset-tonal-surface'}"
+				onclick={() => (showJobsPanel = !showJobsPanel)}
+			>
+				{#if activeJobCount > 0}
+					<span class="bg-primary-500 h-2 w-2 animate-pulse rounded-full"></span>
+				{:else}
+					<Activity class="h-3.5 w-3.5" />
+				{/if}
+				<span>
+					{activeJobCount > 0
+						? `${activeJobCount} active job${activeJobCount === 1 ? '' : 's'}`
+						: 'Jobs'}
+				</span>
+			</button>
+		{/if}
 	</header>
+
+	{#if showJobsPanel && daemon}
+		<div class="card preset-filled-surface-100-900 border-surface-200-800 border p-4">
+			<ActiveJobsPanel
+				{jobs}
+				connected={Boolean(daemon)}
+				{programNames}
+				compact={true}
+				onCancelJob={handleCancelJob}
+				onRefresh={() => void refreshDaemonJobs()}
+			/>
+		</div>
+	{/if}
 
 	<LocalDaemonBanner
 		connectedDaemon={daemon

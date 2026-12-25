@@ -1,5 +1,6 @@
 import { fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
+import { logActivity } from '#lib/server/activity';
 import { CoordinatorService } from '#lib/server/coordinator';
 import { getDb } from '#lib/server/db';
 import { requireAuthenticatedReviewer } from '#lib/server/guard';
@@ -26,6 +27,14 @@ export const actions: Actions = {
 		const db = await getDb();
 		const coordinator = new CoordinatorService(db);
 		coordinator.releaseClaim(params.program, params.id, reviewerId);
+		logActivity(db, {
+			reviewerId,
+			action: 'claim.released',
+			targetType: 'reviewer_claim',
+			targetId: `${params.program}/${params.id}`,
+			programSlug: params.program,
+			projectId: params.id
+		});
 		throw redirect(303, '/dashboard/queue');
 	},
 	claim: async ({ locals, params, request }) => {
@@ -37,7 +46,31 @@ export const actions: Actions = {
 			programSlug: params.program,
 			projectId: params.id
 		});
+		logActivity(db, {
+			reviewerId,
+			action: 'claim.acquired',
+			targetType: 'reviewer_claim',
+			targetId: `${params.program}/${params.id}`,
+			programSlug: params.program,
+			projectId: params.id
+		});
 		return { ok: true };
+	},
+	clearCache: async ({ locals, params, request }) => {
+		const { reviewerId } = await requireAuthenticatedReviewer(locals, request);
+		const db = await getDb();
+		const coordinator = new CoordinatorService(db);
+		const deleted = coordinator.clearProjectCache(params.program, params.id);
+		logActivity(db, {
+			reviewerId,
+			action: 'cache.cleared',
+			targetType: 'project_cache',
+			targetId: `${params.program}/${params.id}`,
+			programSlug: params.program,
+			projectId: params.id,
+			details: deleted
+		});
+		return { ok: true, deleted };
 	},
 	connectDaemon: async ({ locals, request }) => {
 		const { user } = await requireAuthenticatedReviewer(locals, request);
