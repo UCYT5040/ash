@@ -154,6 +154,7 @@ async function executeOneCheck(
         program: options.program,
         repo: options.repo,
         decisions,
+        decisionsReason: options.decisionsReason,
         subresources,
         signal,
       }),

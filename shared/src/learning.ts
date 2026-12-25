@@ -8,12 +8,13 @@ export const DEFAULT_REVIEW_GUIDE_MARKDOWN = `# Program Review & Justification G
 
 ## Core Judgment Principles
 - Quality influences every decision. Higher-quality or notably unique projects justify themselves and earn more leeway.
+- **Default to deflation:** when in doubt about tracked hours, deflate. Give the maker the benefit of the doubt on intent, not on the hour count.
 - Include supporting extraneous evidence when present (for example, a well-produced demo video).
 - Give beginners reasonable leeway on polish and pace — deflate hours proportionally if needed rather than punishing a learning curve.
 - Do not unilaterally reject a submission for suspected fraud; flag it for organizer / Fraud Squad escalation and explain the concern neutrally.
 
 ## Approval Justifications (\`internalNote\`)
-Cover every element below concisely and naturally (do not write a robotic checklist or essay):
+Keep \`internalNote\` purely factual and verifiable during a spot-check — do not put maker encouragement or praise fluff inside \`internalNote\` (save warmth for \`draftNote\`). Cover every element below concisely and naturally (do not write a robotic checklist or essay):
 
 1. **What is the project?** (~1 sentence)
    - Avoid generic labels like "it's a portfolio website." Say what it actually does.
@@ -25,10 +26,13 @@ Cover every element below concisely and naturally (do not write a robotic checkl
 3. **Commits & tracked time** (~1–2 sentences)
    - Do NOT just restate "X commits and Y hours" — interpret what the numbers show.
    - Note commit spacing, diff substance, obvious outliers (e.g. tiny commits with 4h attached or large pre-commit gaps), and genre norms (game-engine projects naturally have fewer commits).
+   - **Art/asset cap:** only core project assets count toward approved time, capped at **30% of approved hours**.
+   - **Coding Lapses:** if Lapse clips are present, note clip count, total duration, and links, and remind the human reviewer to verify on-task time (ACP cannot watch Lapse videos directly).
    - Do not go commit-by-commit in an essay.
 4. **AI usage** (~1–3 sentences)
    - Compare the maker's AI disclosure against concrete evidence/tells in the repo.
-   - Note which parts appear AI-assisted vs. hand-written and whether automatic or extra AI time deflation applies.
+   - Note which parts appear AI-assisted vs. hand-written.
+   - **AI-coding cap:** deflate AI-coding Hackatime time to at most **⅓** unless strong evidence justifies more.
 5. **README** (~1 sentence)
    - Reference concrete quality signs (e.g. clear setup instructions, working screenshot, project description).
    - AI-written READMEs are not permitted — flag them so the maker fixes the README before approval (and mention if they already fixed it after feedback).
@@ -40,7 +44,9 @@ Cover every element below concisely and naturally (do not write a robotic checkl
    - End explicitly stating either that **all hours were approved** OR that **X hours were deflated from Y hours** (with the reason echoed in \`draftNote\`).
 
 ## Technical Features (\`technicalFeatures\`)
-- Write 1–2 concise, specific sentences covering the tech stack, key architecture/libraries, and notable capabilities.
+- Write 1–2 concise, specific sentences covering concrete capabilities, architecture, and key libraries — not just listing a framework or language.
+- Good: "Canvas-based 2D platformer with custom AABB collision, tilemap loader, and localStorage ghost replays built in TypeScript."
+- Bad: "Built with HTML, CSS, and JavaScript" or "Uses React."
 
 ## Deflation Reasoning (\`deflationReason\`)
 - Keep it brief and concrete: point to which commits looked over-timed or which lapses/gaps did not line up with output.

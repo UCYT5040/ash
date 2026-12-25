@@ -103,7 +103,7 @@ export function buildTriagePrompt(input: BuildTriagePromptInput): string {
     `You are triaging Hack Club Ari submission "${project.ship.title}" (id: ${project.ship.id}, program: ${input.programSlug}).`,
     `Repo: ${project.ship.repoUrl}`,
     `Demo: ${project.ship.demoUrl ?? "(none)"}`,
-    `Tracked time: ${Math.round(project.hours.hackatimeSeconds / 60)}m Hackatime, ${Math.round(project.hours.afterLastCommitSeconds / 60)}m after last commit, ${Math.round(project.hours.aiDiscountedSeconds / 60)}m AI-discounted.`,
+    `Tracked time: ${Math.round(project.hours.hackatimeSeconds / 60)}m Hackatime, ${Math.round(project.hours.lapseSeconds / 60)}m Lapses (${project.evidence.clips.length} clip(s)), ${Math.round(project.hours.devlogSeconds / 60)}m devlogs, ${Math.round(project.hours.afterLastCommitSeconds / 60)}m after last commit, ${Math.round(project.hours.aiDiscountedSeconds / 60)}m AI-discounted.`,
     "",
     "Static check results (already computed):",
     ...(checkLines.length > 0 ? checkLines : ["- (none)"]),
@@ -117,7 +117,7 @@ export function buildTriagePrompt(input: BuildTriagePromptInput): string {
     "1. Call `get_submission_context` to inspect full Ari metadata, warnings, pastProjects, fileHours, commits, and ACP check instructions.",
     "2. Inspect the repository files (and run sandboxed checks only if helpful).",
     "3. Only call `set_demo_recipe` if the detected DemoRecipe is missing, wrong, or low-confidence. Only call `save_browser_script` if a helper script genuinely speeds up testing (e.g. skipping an artificial wait timer).",
-    "4. Fulfill ALL 9 ACP checks by calling `record_acp_check` for each one:",
+    `4. Fulfill ALL ${ACP_CHECK_SPECS.length} ACP checks by calling \`record_acp_check\` for each one:`,
     ...acpLines,
     "5. Call `submit_recommendation` ONCE with your final immutable recommendation:",
     "   - Recommend `approved` with a clear justification (or `changes`/`rejected` if blocking issues warrant it).",
@@ -211,7 +211,7 @@ export function buildDeterministicRejectionReviewPrompt(
     "",
     "Instructions:",
     "- Unless there is a clear circumstance that proves a blocking check wrong (a false positive), do not do anything: do NOT call `record_acp_check`, `submit_recommendation`, `set_demo_recipe`, or `save_browser_script`. Just briefly confirm that the deterministic rejection stands.",
-    "- Only if concrete evidence proves the failed blocking check(s) wrong: explain why, record all 9 ACP checks via `record_acp_check`, and call `submit_recommendation` (dismissing the false-positive check(s) in `flagDispositions`) to supersede the deterministic rejection.",
+    `- Only if concrete evidence proves the failed blocking check(s) wrong: explain why, record all ${ACP_CHECK_SPECS.length} ACP checks via \`record_acp_check\`, and call \`submit_recommendation\` (dismissing the false-positive check(s) in \`flagDispositions\`) to supersede the deterministic rejection.`,
     "- If a blocking check appears broken in a repeatable way (not a hyper-niche edge case), quickly call `report_static_check_gap` and continue.",
   ];
 

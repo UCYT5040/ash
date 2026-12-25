@@ -202,4 +202,78 @@ describe("checks/static/screenshot-shows-program", () => {
     });
     expect(warnGray?.status).toBe("warn");
   });
+
+  test("statically fails non-image and animated extensions even without a decision client", async () => {
+    for (const url of [
+      "https://cdn.example.com/demo.mp4",
+      "https://cdn.example.com/loop.gif",
+      "https://cdn.example.com/anim.apng",
+      "https://cdn.example.com/doc.pdf",
+    ]) {
+      const [res] = await runChecks({
+        checks: [screenshotShowsProgramCheck],
+        project: makeProject(url),
+        program: "p",
+        repo: null,
+        decisions: null,
+      });
+      expect(res?.status).toBe("fail");
+      expect(res?.severity).toBe("blocker");
+    }
+  });
+
+  test("fails IMAGE_INVALID responses and animated GIF MIME types before calling decisions", async () => {
+    let decideCalls = 0;
+    const countingClient: DecisionClient = {
+      provider: "jev",
+      endpoint: "https://mock.local/systemone",
+      model: "jev-latest",
+      async decide() {
+        decideCalls += 1;
+        return {
+          provider: "jev",
+          model: "jev-1.16.0",
+          answers: {},
+        };
+      },
+    };
+
+    globalThis.fetch = (async () =>
+      new Response("<html>not an image</html>", {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      })) as unknown as typeof fetch;
+
+    const [htmlRes] = await runChecks({
+      checks: [screenshotShowsProgramCheck],
+      project: makeProject("https://cdn.example.com/not-image"),
+      program: "p",
+      repo: null,
+      decisions: countingClient,
+    });
+    expect(htmlRes?.status).toBe("fail");
+    expect(decideCalls).toBe(0);
+
+    const gif1x1 = new Uint8Array([
+      0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0x2c, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00,
+      0x01, 0x00, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00, 0x3b,
+    ]);
+    globalThis.fetch = (async () =>
+      new Response(gif1x1, {
+        status: 200,
+        headers: { "content-type": "image/gif" },
+      })) as unknown as typeof fetch;
+
+    const [gifRes] = await runChecks({
+      checks: [screenshotShowsProgramCheck],
+      project: makeProject("https://cdn.example.com/extensionless-gif"),
+      program: "p",
+      repo: null,
+      decisions: countingClient,
+    });
+    expect(gifRes?.status).toBe("fail");
+    expect(gifRes?.summary).toContain("GIF");
+    expect(decideCalls).toBe(0);
+  });
 });

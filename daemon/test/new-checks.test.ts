@@ -6,7 +6,9 @@ import type { AriProject } from "@ash/shared";
 import { openLocalRepo, runGit } from "../src/checks/repo";
 import { runChecks } from "../src/checks/runner";
 import { committedExecutablesCheck } from "../src/checks/static/committed-executables";
+import { blockCodingCheck } from "../src/checks/static/block-coding";
 import { demoHostCheck } from "../src/checks/static/demo-host";
+import { isVideoDemoUrl, parseGitHubReleaseUrl } from "../src/runner/demo-url";
 import { newCommitsCheck } from "../src/checks/static/new-commits";
 import { otherContributorsCheck } from "../src/checks/static/other-contributors";
 import { readmeAuthorCheck } from "../src/checks/static/readme-author";
@@ -123,7 +125,10 @@ async function initGitRepo(dir: string, authorName = "Ada Lovelace", authorEmail
   await runGit(["config", "user.email", authorEmail], { cwd: dir });
 }
 
+const originalFetch = globalThis.fetch;
+
 afterEach(async () => {
+  globalThis.fetch = originalFetch;
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
@@ -418,5 +423,144 @@ describe("new static checks", () => {
     });
     expect(warnRes?.status).toBe("warn");
     expect(warnRes?.summary).toContain("index.html");
+  });
+
+  test("demo-host rejects notebooks/coding-challenge sites, warns on video demoUrl, and fails source-only GitHub releases", async () => {
+    expect(isVideoDemoUrl("https://youtu.be/abc123")).toBe(true);
+    expect(isVideoDemoUrl("https://cdn.example.com/demo.mp4")).toBe(true);
+    expect(isVideoDemoUrl("https://my-app.vercel.app")).toBe(false);
+
+    expect(parseGitHubReleaseUrl("https://github.com/ada/tool/releases/tag/v1.0.0")).toEqual({
+      owner: "ada",
+      repo: "tool",
+      tag: "v1.0.0",
+    });
+    expect(parseGitHubReleaseUrl("https://github.com/ada/tool/releases/latest")).toEqual({
+      owner: "ada",
+      repo: "tool",
+      tag: null,
+    });
+    expect(parseGitHubReleaseUrl("https://my-app.vercel.app/releases")).toBeNull();
+
+    const disallowedUrls = [
+      "https://colab.research.google.com/drive/abc",
+      "https://mybinder.org/v2/gh/ada/nb/HEAD",
+      "https://deepnote.com/workspace/abc",
+      "https://www.kaggle.com/code/ada/notebook",
+      "https://jupyter.org/try-jupyter/lab",
+      "https://leetcode.com/submissions/detail/1",
+      "https://www.hackerrank.com/challenges/foo",
+      "https://codeforces.com/contest/1/submission/2",
+      "https://www.codewars.com/kata/abc",
+      "https://atcoder.jp/contests/abc001",
+      "https://exercism.org/tracks/rust/exercises/hello",
+    ];
+    for (const demoUrl of disallowedUrls) {
+      const base = makeProject();
+      const [res] = await runChecks({
+        checks: [demoHostCheck],
+        project: makeProject({ ship: { ...base.ship, demoUrl } }),
+        program: "p",
+        repo: null,
+      });
+      expect(res?.status).toBe("fail");
+    }
+
+    // Video demoUrl warns instead of passing outright.
+    const videoBase = makeProject();
+    const [videoRes] = await runChecks({
+      checks: [demoHostCheck],
+      project: makeProject({ ship: { ...videoBase.ship, demoUrl: "https://youtu.be/dQw4w9WgXcQ" } }),
+      program: "p",
+      repo: null,
+    });
+    expect(videoRes?.status).toBe("warn");
+    expect(videoRes?.summary).toContain("video link");
+
+    // Source-only GitHub release (0 assets) fails.
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ tag_name: "v1.0", html_url: "https://github.com/ada/empty/releases/tag/v1.0", assets: [] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })) as unknown as typeof fetch;
+
+    const relBase = makeProject();
+    const [emptyRelRes] = await runChecks({
+      checks: [demoHostCheck],
+      project: makeProject({
+        ship: {
+          ...relBase.ship,
+          repoUrl: "https://github.com/ada/empty",
+          demoUrl: "https://github.com/ada/empty/releases/tag/v1.0",
+        },
+      }),
+      program: "p",
+      repo: null,
+    });
+    expect(emptyRelRes?.status).toBe("fail");
+    expect(emptyRelRes?.summary).toContain("0 uploaded binary/package assets");
+
+    // GitHub release with an uploaded asset passes.
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ tag_name: "v1.0", assets: [{ name: "tool-linux.tar.gz" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })) as unknown as typeof fetch;
+
+    const [goodRelRes] = await runChecks({
+      checks: [demoHostCheck],
+      project: makeProject({
+        ship: {
+          ...relBase.ship,
+          repoUrl: "https://github.com/ada/tool",
+          demoUrl: "https://github.com/ada/tool/releases/tag/v1.0",
+        },
+      }),
+      program: "p",
+      repo: null,
+    });
+    expect(goodRelRes?.status).toBe("pass");
+  });
+
+  test("block-coding fails on Scratch files/URLs and passes on normal repos", async () => {
+    const sbDir = await makeTempDir();
+    await initGitRepo(sbDir);
+    await writeFile(path.join(sbDir, "game.sb3"), "PK\x03\x04", "utf8");
+    await runGit(["add", "game.sb3"], { cwd: sbDir });
+    await runGit(["commit", "-m", "add scratch project"], { cwd: sbDir });
+
+    const [sbRes] = await runChecks({
+      checks: [blockCodingCheck],
+      project: makeProject(),
+      program: "p",
+      repo: await openLocalRepo(sbDir),
+    });
+    expect(sbRes?.status).toBe("fail");
+    expect(sbRes?.severity).toBe("blocker");
+    expect(sbRes?.summary).toContain("game.sb3");
+
+    const okDir = await makeTempDir();
+    await initGitRepo(okDir);
+    await writeFile(path.join(okDir, "main.ts"), "export const x = 1;\n", "utf8");
+    await runGit(["add", "main.ts"], { cwd: okDir });
+    await runGit(["commit", "-m", "init"], { cwd: okDir });
+
+    const okRepo = await openLocalRepo(okDir);
+    const [okRes] = await runChecks({
+      checks: [blockCodingCheck],
+      project: makeProject(),
+      program: "p",
+      repo: okRepo,
+    });
+    expect(okRes?.status).toBe("pass");
+
+    const base = makeProject();
+    const [scratchUrlRes] = await runChecks({
+      checks: [blockCodingCheck],
+      project: makeProject({ ship: { ...base.ship, demoUrl: "https://scratch.mit.edu/projects/12345" } }),
+      program: "p",
+      repo: okRepo,
+    });
+    expect(scratchUrlRes?.status).toBe("fail");
   });
 });

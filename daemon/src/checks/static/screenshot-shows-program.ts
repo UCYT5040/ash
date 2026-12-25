@@ -1,10 +1,41 @@
+import path from "node:path";
 import type { CheckEvidence } from "@ash/shared";
+import sharp from "sharp";
 import { fetchImage } from "../../decisions/image";
+import { DecisionError } from "../../decisions/types";
 import { defineCheck } from "../types";
 
 export const SCREENSHOT_PASS_NOUL = 0.7;
 export const SCREENSHOT_FAIL_NOUL = 0.4;
 export const SCREENSHOT_CHOICE_FAIL_CONFIDENCE = 0.75;
+
+const BLOCKED_SCREENSHOT_EXTENSIONS = new Map<string, string>([
+  [".mp4", "video file (.mp4); screenshots must be a still image (PNG, JPEG, or static WebP)"],
+  [".webm", "video file (.webm); screenshots must be a still image (PNG, JPEG, or static WebP)"],
+  [".mov", "video file (.mov); screenshots must be a still image (PNG, JPEG, or static WebP)"],
+  [".avi", "video file (.avi); screenshots must be a still image (PNG, JPEG, or static WebP)"],
+  [".mkv", "video file (.mkv); screenshots must be a still image (PNG, JPEG, or static WebP)"],
+  [".m4v", "video file (.m4v); screenshots must be a still image (PNG, JPEG, or static WebP)"],
+  [".gif", "animated image format (.gif); screenshots must be a still image (PNG, JPEG, or static WebP)"],
+  [".apng", "animated image format (.apng); screenshots must be a still image (PNG, JPEG, or static WebP)"],
+  [".pdf", "document (.pdf); screenshots must be a still image (PNG, JPEG, or static WebP)"],
+  [".zip", "archive (.zip); screenshots must be a still image (PNG, JPEG, or static WebP)"],
+  [".html", "webpage (.html); screenshots must be a still image (PNG, JPEG, or static WebP)"],
+  [".htm", "webpage (.htm); screenshots must be a still image (PNG, JPEG, or static WebP)"],
+]);
+
+export function checkStaticScreenshotExtension(rawUrl: string): { reason: string } | null {
+  let pathname: string;
+  try {
+    pathname = new URL(rawUrl.trim()).pathname;
+  } catch {
+    return null;
+  }
+  const ext = path.posix.extname(pathname).toLowerCase();
+  if (!ext) return null;
+  const reason = BLOCKED_SCREENSHOT_EXTENSIONS.get(ext);
+  return reason ? { reason: `Screenshot URL is a ${reason}` } : null;
+}
 
 const IMAGE_KIND_LABELS: Record<string, string> = {
   working_program: "working program",
@@ -18,18 +49,10 @@ export const screenshotShowsProgramCheck = defineCheck({
   id: "screenshot-shows-program",
   title: "Screenshot shows program working",
   description:
-    "Uses a configured decision provider (Jev or Gemini Decisions) to verify the submission screenshot shows the working program (code is allowed if the program is also shown working).",
+    "Statically rejects non-image and animated screenshots (videos, GIFs, APNGs, documents), then uses a configured decision provider (Jev or Gemini Decisions) to verify the submission screenshot shows the working program (code is allowed if the program is also shown working).",
   tier: "static",
   severity: "blocker",
-  requires: ["decisions"],
-  async run({ project, decisions, signal }) {
-    if (!decisions) {
-      return {
-        status: "skip",
-        summary: "Skipped: no decision provider configured (run `ash decisions login`).",
-      };
-    }
-
+  async run({ project, decisions, decisionsReason, signal }) {
     const screenshotUrl = project.ship.thumbnailUrl?.trim();
     if (!screenshotUrl) {
       return {
@@ -38,7 +61,78 @@ export const screenshotShowsProgramCheck = defineCheck({
       };
     }
 
-    const image = await fetchImage(screenshotUrl, { signal });
+    const extIssue = checkStaticScreenshotExtension(screenshotUrl);
+    if (extIssue) {
+      return {
+        status: "fail",
+        summary: extIssue.reason,
+        evidence: [
+          { type: "screenshot", label: "thumbnailUrl", value: screenshotUrl },
+          { type: "text", label: "reason", value: extIssue.reason },
+        ],
+      };
+    }
+
+    if (!decisions) {
+      return {
+        status: "skip",
+        summary:
+          decisionsReason ??
+          "Skipped: no decision provider configured (run `ash decisions login`).",
+      };
+    }
+
+    let image: Awaited<ReturnType<typeof fetchImage>>;
+    try {
+      image = await fetchImage(screenshotUrl, { signal });
+    } catch (err) {
+      if (err instanceof DecisionError && err.code === "IMAGE_INVALID") {
+        return {
+          status: "fail",
+          summary: `Screenshot URL did not return a valid still image: ${err.message}`,
+          evidence: [
+            { type: "screenshot", label: "thumbnailUrl", value: screenshotUrl },
+            { type: "text", label: "errorCode", value: err.code },
+          ],
+        };
+      }
+      throw err;
+    }
+
+    if (image.mimeType === "image/gif") {
+      return {
+        status: "fail",
+        summary: "Screenshot is a GIF image; animated formats are not allowed. Please upload a still PNG, JPEG, or WebP.",
+        evidence: [
+          { type: "screenshot", label: "thumbnailUrl", value: screenshotUrl },
+          { type: "text", label: "mimeType", value: image.mimeType },
+        ],
+      };
+    }
+
+    try {
+      const meta = await sharp(image.data, { animated: true }).metadata();
+      if ((meta.pages ?? 1) > 1) {
+        return {
+          status: "fail",
+          summary: `Screenshot is an animated image (${meta.pages} frames); please upload a still PNG, JPEG, or WebP.`,
+          evidence: [
+            { type: "screenshot", label: "thumbnailUrl", value: screenshotUrl },
+            { type: "text", label: "mimeType", value: image.mimeType },
+            { type: "metric", label: "pages", value: String(meta.pages) },
+          ],
+        };
+      }
+    } catch {
+      return {
+        status: "fail",
+        summary: "Screenshot could not be decoded as a valid still image.",
+        evidence: [
+          { type: "screenshot", label: "thumbnailUrl", value: screenshotUrl },
+          { type: "text", label: "mimeType", value: image.mimeType },
+        ],
+      };
+    }
 
     const contextLines = [
       `Submission title: ${project.ship.title}`,

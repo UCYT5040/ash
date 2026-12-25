@@ -338,13 +338,16 @@ describe("checks/acp/specs", () => {
     expect(acp.map((c) => c.id)).toContain("repeat-project");
     expect(acp.map((c) => c.id)).toContain("project-works");
     expect(acp.map((c) => c.id)).toContain("paid-work");
+    expect(acp.map((c) => c.id)).toContain("external-hackathon");
     expect(acp.map((c) => c.id)).toContain("school-work");
     expect(acp.map((c) => c.id)).toContain("double-dip-no-new-time");
+    expect(acp).toHaveLength(10);
 
     const statics = selectChecks({ tier: "static" });
     expect(statics.some((c) => c.tier === "acp")).toBe(false);
     expect(statics.map((c) => c.id)).toContain("ari-flags");
     expect(statics.map((c) => c.id)).toContain("commit-frequency");
     expect(statics.map((c) => c.id)).toContain("non-code-file-hours");
+    expect(statics.map((c) => c.id)).toContain("block-coding");
   });
 });

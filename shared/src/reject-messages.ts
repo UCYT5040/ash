@@ -37,6 +37,11 @@ export const BLOCKING_CHECK_CATALOG: readonly BlockingCheckTemplateSpec[] = [
     title: "Screenshot shows program working",
     defaultMessage: "Please include a screenshot that clearly shows your program working.",
   },
+  {
+    id: "block-coding",
+    title: "Not block coding (Scratch)",
+    defaultMessage: "Block coding projects (such as Scratch) are not eligible for submission.",
+  },
 ];
 
 const DEFAULT_MESSAGE_BY_CHECK_ID = new Map(

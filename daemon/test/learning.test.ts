@@ -269,9 +269,39 @@ describe("learning/analyzer & triage prompt injection", () => {
       artifacts: [],
     };
 
+    const promptProject = makeFakeProject();
+    promptProject.hours.lapseSeconds = 1800;
+    promptProject.hours.devlogSeconds = 900;
+    promptProject.evidence.clips = [
+      {
+        id: "clip_1",
+        at: "2026-12-24T00:00:00.000Z",
+        when: "2h",
+        lengthSeconds: 1800,
+        note: "Building level editor",
+        url: "https://lapse.hackclub.com/timelapse/clip_1",
+        thumbnailUrl: null,
+        makerId: "m1",
+        makerName: "Ada",
+      },
+    ];
+    promptProject.evidence.devlogs = [
+      {
+        id: "dev_1",
+        at: "2026-12-24T00:00:00.000Z",
+        when: "1h",
+        seconds: 900,
+        text: "A".repeat(700),
+        hasImage: false,
+        markdown: "B".repeat(700),
+        makerId: "m1",
+        makerName: "Ada",
+      },
+    ];
+
     const prompt = buildTriagePrompt({
       programSlug: "prog_1",
-      project: makeFakeProject(),
+      project: promptProject,
       audit,
       demoRecipe: null,
       runnerBackend: "podman",
@@ -297,6 +327,9 @@ describe("learning/analyzer & triage prompt injection", () => {
     expect(prompt).toContain("report_static_check_gap");
     expect(prompt).toContain("Internal ASH Reviewer Comments (never submitted to Ari)");
     expect(prompt).toContain("Maker mentioned on Slack they had to rename the repo.");
+    expect(prompt).toContain("30m Lapses (1 clip(s))");
+    expect(prompt).toContain("15m devlogs");
+    expect(prompt).toContain("ALL 10 ACP checks");
 
     const detPrompt = buildDeterministicRejectionReviewPrompt({
       programSlug: "prog_1",
@@ -375,12 +408,40 @@ describe("learning/analyzer & triage prompt injection", () => {
     const browserScriptStore = createSqliteBrowserScriptStore(":memory:");
     const captured: GlobalCheckReportCreate[] = [];
 
+    const projectWithLapses = makeFakeProject();
+    projectWithLapses.evidence.clips = [
+      {
+        id: "clip_1",
+        at: "2026-12-24T00:00:00.000Z",
+        when: "2h",
+        lengthSeconds: 1200,
+        note: "Working on shaders",
+        url: "https://lapse.hackclub.com/timelapse/clip_1",
+        thumbnailUrl: null,
+        makerId: "m1",
+        makerName: "Ada",
+      },
+    ];
+    projectWithLapses.evidence.devlogs = [
+      {
+        id: "dev_1",
+        at: "2026-12-24T00:00:00.000Z",
+        when: "1h",
+        seconds: 600,
+        text: "D".repeat(700),
+        hasImage: false,
+        markdown: "M".repeat(700),
+        makerId: "m1",
+        makerName: "Ada",
+      },
+    ];
+
     const mcpServer = createAshMcpServer({
       programSlug: "phantom",
       projectId: "sub_9",
       sessionId: "sess_9",
       commitSha: "deadbeef",
-      project: makeFakeProject(),
+      project: projectWithLapses,
       repo: null,
       runner: null,
       auditStore,
@@ -424,10 +485,24 @@ describe("learning/analyzer & triage prompt injection", () => {
       await Promise.all([mcpServer.connect(serverTransport), client.connect(clientTransport)]);
       const ctxRes = await client.callTool({ name: "get_submission_context", arguments: {} });
       const ctxText = (ctxRes.content as Array<{ type: string; text?: string }>)[0]?.text ?? "{}";
-      const ctxParsed = JSON.parse(ctxText) as { reviewerComments: ReviewerComment[]; reviewerCommentsNote: string };
+      const ctxParsed = JSON.parse(ctxText) as {
+        reviewerComments: ReviewerComment[];
+        reviewerCommentsNote: string;
+        project: {
+          clipsSample: Array<{ id: string; url: string | null }>;
+          devlogsSample: Array<{ id: string; text: string; markdown: string }>;
+          lapsesNote: string;
+        };
+      };
       expect(ctxParsed.reviewerComments).toHaveLength(1);
       expect(ctxParsed.reviewerComments[0]?.body).toBe("Check the v2 branch if main looks empty.");
       expect(ctxParsed.reviewerCommentsNote).toContain("never submitted to Ari");
+      expect(ctxParsed.project.clipsSample).toHaveLength(1);
+      expect(ctxParsed.project.clipsSample[0]?.url).toBe("https://lapse.hackclub.com/timelapse/clip_1");
+      expect(ctxParsed.project.devlogsSample).toHaveLength(1);
+      expect(ctxParsed.project.devlogsSample[0]?.text).toHaveLength(500);
+      expect(ctxParsed.project.devlogsSample[0]?.markdown).toHaveLength(500);
+      expect(ctxParsed.project.lapsesNote).toContain("cannot watch Coding Lapse videos");
 
       const res = await client.callTool({
         name: "report_static_check_gap",

@@ -1,6 +1,9 @@
 import path from "node:path";
 
-const DISALLOWED_WEB_HOST_RULES: ReadonlyArray<{ label: string; match: (host: string) => boolean }> = [
+const DISALLOWED_WEB_HOST_RULES: ReadonlyArray<{
+  label: string;
+  match: (host: string, pathname: string) => boolean;
+}> = [
   {
     label: "Streamlit hosting (use another host; Streamlit itself is allowed)",
     match: (host) =>
@@ -11,6 +14,53 @@ const DISALLOWED_WEB_HOST_RULES: ReadonlyArray<{ label: string; match: (host: st
   {
     label: "Render hosting",
     match: (host) => host === "onrender.com" || host.endsWith(".onrender.com"),
+  },
+  {
+    label: "Hosted notebook (Google Colab)",
+    match: (host) => host === "colab.research.google.com",
+  },
+  {
+    label: "Hosted notebook (MyBinder)",
+    match: (host) => host === "mybinder.org" || host.endsWith(".mybinder.org"),
+  },
+  {
+    label: "Hosted notebook (Deepnote)",
+    match: (host) => host === "deepnote.com" || host.endsWith(".deepnote.com"),
+  },
+  {
+    label: "Hosted notebook (Kaggle Code)",
+    match: (host, pathname) =>
+      (host === "kaggle.com" || host === "www.kaggle.com") && /^\/code(\/|$)/i.test(pathname),
+  },
+  {
+    label: "Hosted notebook (Jupyter Try)",
+    match: (host, pathname) =>
+      (host === "jupyter.org" || host === "www.jupyter.org") &&
+      /^\/try(?:-jupyter)?(\/|$)/i.test(pathname),
+  },
+  {
+    label: "Competitive programming site (LeetCode)",
+    match: (host) => host === "leetcode.com" || host.endsWith(".leetcode.com"),
+  },
+  {
+    label: "Competitive programming site (HackerRank)",
+    match: (host) => host === "hackerrank.com" || host.endsWith(".hackerrank.com"),
+  },
+  {
+    label: "Competitive programming site (Codeforces)",
+    match: (host) => host === "codeforces.com" || host.endsWith(".codeforces.com"),
+  },
+  {
+    label: "Competitive programming site (Codewars)",
+    match: (host) => host === "codewars.com" || host.endsWith(".codewars.com"),
+  },
+  {
+    label: "Competitive programming site (AtCoder)",
+    match: (host) => host === "atcoder.jp" || host.endsWith(".atcoder.jp"),
+  },
+  {
+    label: "Competitive programming site (Exercism)",
+    match: (host) => host === "exercism.org" || host.endsWith(".exercism.org"),
   },
 ];
 
@@ -87,6 +137,55 @@ export function isReleasePath(pathname: string): boolean {
   return /\/(?:-\/)?releases(\/|$)/i.test(pathname);
 }
 
+export function isVideoDemoUrl(rawUrl: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  const ext = path.posix.extname(parsed.pathname).toLowerCase();
+  return VIDEO_HOSTS.has(host) || (ext.length > 0 && ALLOWED_VIDEO_EXTENSIONS.has(ext));
+}
+
+export interface ParsedGitHubReleaseUrl {
+  owner: string;
+  repo: string;
+  tag: string | null;
+}
+
+export function parseGitHubReleaseUrl(rawUrl: string): ParsedGitHubReleaseUrl | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return null;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host !== "github.com" && host !== "www.github.com") {
+    return null;
+  }
+  const parts = parsed.pathname.split("/").filter(Boolean);
+  if (parts.length < 3 || parts[2]?.toLowerCase() !== "releases") {
+    return null;
+  }
+  const owner = parts[0]!;
+  const repo = parts[1]!.replace(/\.git$/i, "");
+  if (!owner || !repo) return null;
+
+  if (parts[3]?.toLowerCase() === "tag" && parts[4]) {
+    let tag = parts[4];
+    try {
+      tag = decodeURIComponent(tag);
+    } catch {
+      // Keep raw segment if percent-decoding fails.
+    }
+    return { owner, repo, tag };
+  }
+  return { owner, repo, tag: null };
+}
+
 export function isRepoOriginDemoUrl(rawDemoUrl: string, repoUrl?: string): boolean {
   let demo: URL;
   try {
@@ -132,7 +231,7 @@ export function checkDisallowedDemoUrl(
   const host = parsed.hostname.toLowerCase();
 
   for (const rule of DISALLOWED_WEB_HOST_RULES) {
-    if (rule.match(host)) {
+    if (rule.match(host, parsed.pathname)) {
       return { reason: `Disallowed web demo host: ${rule.label}` };
     }
   }

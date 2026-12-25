@@ -45,6 +45,7 @@ export interface CheckContext {
   readonly program: string;
   readonly repo: RepoHandle | null;
   readonly decisions: DecisionClient | null;
+  readonly decisionsReason?: string;
   readonly subresources: CheckSubresources;
   readonly signal: AbortSignal;
 }

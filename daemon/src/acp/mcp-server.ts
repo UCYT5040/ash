@@ -148,6 +148,14 @@ export function createAshMcpServer(deps: AshMcpServerDeps): McpServer {
                 devlogs: deps.project.evidence.devlogs.length,
               },
               commitsSample: deps.project.evidence.commits.slice(0, 40),
+              clipsSample: deps.project.evidence.clips.slice(0, 25),
+              devlogsSample: deps.project.evidence.devlogs.slice(0, 25).map((d) => ({
+                ...d,
+                text: d.text.slice(0, 500),
+                markdown: d.markdown.slice(0, 500),
+              })),
+              lapsesNote:
+                "ACP cannot watch Coding Lapse videos directly. Note clip count, durations, and links when relevant and ask the human reviewer to verify on-task time.",
               pastReviews: deps.project.pastReviews.slice(0, 5),
             }
           : null,

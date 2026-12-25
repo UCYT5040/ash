@@ -42,18 +42,27 @@ export const ACP_CHECK_SPECS: readonly AcpCheckSpec[] = [
     title: "Project functionality estimate",
     severity: "blocker",
     description:
-      "Initial ACP estimate of whether the project works; final verification requires a human reviewer running the demo.",
+      "Initial ACP estimate of whether the project works and meets per-category shipped/reproducibility requirements (<2 min setup); final verification requires a human reviewer running the demo.",
     instructions:
-      "Inspect build/entry files, demo URL/recipe, and any sandboxed run_command checks you can safely execute. Record pass/warn/fail matching your demoExpectation and note clearly that this is an estimate pending human demo testing.",
+      "Inspect build/entry files, demo URL/recipe, and any sandboxed run_command checks you can safely execute. Apply per-category shipped & reproducibility rules (setup should take <2 min): login-gated web apps need demo credentials; desktop/downloadable games need >=1 OS build; CLIs need a published package or binary; libraries need a published package + function docs; browser extensions need a store listing or review proof + ZIP/CRX; bots need an invite + test server or a self-host script for external-cost services; mods need Modrinth/CurseForge/Steam/VS Code Marketplace; Docker images must be on a registry; self-hosted apps need ~1-click install or a public demo. Record pass/warn/fail matching your demoExpectation and note clearly that this is an estimate pending human demo testing.",
   },
   {
     id: "paid-work",
-    title: "Not paid/client work",
+    title: "Not Hack Club paid work",
     severity: "blocker",
     description:
-      "Checks for evidence that the project is paid, freelance, commercial, or client work.",
+      "Checks for evidence that the project is Hack Club paid/employment work (or paid client/contract work) rather than an unpaid personal project.",
     instructions:
-      "Look for client invoices, agency/contract branding, commercial license/copyright for a third-party employer, or notes saying the maker was paid to build it. Fail if paid work; pass if no indicators found (warn if ambiguous).",
+      "Specifically check whether this was built as Hack Club paid/employment work (e.g. paid staff/contractor work, internal Hack Club work-for-hire) or third-party paid/client work (client invoices, agency/contract branding, employer copyright, or notes saying the maker was paid to build it). Fail if paid work; pass if it is an unpaid personal project with no indicators found (warn if ambiguous).",
+  },
+  {
+    id: "external-hackathon",
+    title: "Not submitted to an external hackathon",
+    severity: "blocker",
+    description:
+      "Checks for evidence that the project was built for or submitted to an external hackathon (e.g. Devpost, MLH) unless explicitly exempted.",
+    instructions:
+      "Inspect README, repo metadata/links, commit messages, and submission notes for Devpost, MLH, DoraHacks, hackathon badges/submissions, or notes mentioning an external hackathon. Fail if it appears built for/submitted to an external hackathon; pass if no indicators found (warn if ambiguous).",
   },
   {
     id: "school-work",
@@ -87,9 +96,9 @@ export const ACP_CHECK_SPECS: readonly AcpCheckSpec[] = [
     title: "Hours vs. quality assessment",
     severity: "info",
     description:
-      "Weighs tracked hours (plus commit frequency, non-code time, PHANTOM_FILES, and AI-discount signals) against engineering complexity and art/polish.",
+      "Weighs tracked hours (plus commit frequency, non-code time, PHANTOM_FILES, AI-discount signals, and Lapses) against engineering complexity and art/polish.",
     instructions:
-      "Consider the whole project rather than raw commit count alone (e.g. 60h across 20 commits is fine if high quality or art-heavy). Summarize whether the tracked hours appear fair or recommend a specific deflation amount with justification.",
+      "Consider the whole project rather than raw commit count alone (e.g. 60h across 20 commits is fine if high quality or art-heavy), but default to deflation when in doubt. Enforce the 30% art/asset cap (only core project assets count, capped at 30% of approved hours) and the 1/3 AI-coding heartbeat cap (deflate AI-coding Hackatime time to at most 1/3 unless strong evidence justifies more). If Coding Lapses are present, note clip count, total duration, and URLs and remind the human reviewer to verify on-task time (ACP cannot watch Lapse videos directly). Summarize whether the tracked hours appear fair or recommend a specific deflation amount with justification.",
   },
 ];
 
