@@ -17,7 +17,7 @@ export const GET: RequestHandler = async ({ locals, request }) => {
 	});
 
 	if (result?.url) {
-		throw redirect(302, result.url);
+		throw redirect(302, result.url, { external: true });
 	}
 
 	return Response.json(
