@@ -1,8 +1,11 @@
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
+import { DEFAULT_DAEMON_PORT } from "@ash/shared";
 import { z } from "zod";
 import { getConfigPath } from "./paths";
+
+export { DEFAULT_DAEMON_PORT };
 
 export const DEFAULT_ARI_BASE_URL = "https://ari.hackclub.com";
 export const BASE_URL_ENV_VAR = "ARI_BASE_URL";
@@ -21,7 +24,6 @@ export const DEFAULT_BINARY_IMAGE = "debian:bookworm-slim";
 export const DEFAULT_MEMORY_LIMIT = "1g";
 export const DEFAULT_CPU_LIMIT = 2;
 export const DEFAULT_PIDS_LIMIT = 256;
-export const DEFAULT_DAEMON_PORT = 4190;
 
 const httpUrlSchema = z
   .string()

@@ -202,6 +202,9 @@ export type SseEvent = z.infer<typeof SseEventSchema>;
 
 // --- Web <-> Local Daemon Pairing Payload ------------------------------------
 
+// Port 4190 (ManageSieve) is blocked by Firefox/WHATWG Fetch; use 4290 instead.
+export const DEFAULT_DAEMON_PORT = 4290;
+
 export const DaemonPairingPayloadSchema = z.object({
   daemonToken: z.string().min(16),
   coordinatorUrl: z.string().url().optional(),
