@@ -109,6 +109,29 @@ const SCHEMA_SQL = `
     payload_json TEXT NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS program_names (
+    program_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS daemon_onboarding_drafts (
+    draft_id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+    reviewer_id TEXT NOT NULL,
+    reviewer_token_id TEXT NOT NULL,
+    daemon_id TEXT,
+    daemon_url TEXT NOT NULL,
+    daemon_token TEXT,
+    pairing_payload TEXT,
+    status TEXT NOT NULL,
+    steps_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_onboarding_drafts_user
+    ON daemon_onboarding_drafts (user_id, status);
+
   CREATE TABLE IF NOT EXISTS user (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,

@@ -134,6 +134,33 @@ export const humanReviews = sqliteTable('human_reviews', {
 	payloadJson: text('payload_json').notNull()
 });
 
+export const programNames = sqliteTable('program_names', {
+	programId: text('program_id').primaryKey(),
+	name: text('name').notNull(),
+	updatedAt: text('updated_at').notNull()
+});
+
+export const daemonOnboardingDrafts = sqliteTable(
+	'daemon_onboarding_drafts',
+	{
+		draftId: text('draft_id').primaryKey(),
+		userId: text('user_id')
+			.notNull()
+			.references(() => user.id, { onDelete: 'cascade' }),
+		reviewerId: text('reviewer_id').notNull(),
+		reviewerTokenId: text('reviewer_token_id').notNull(),
+		daemonId: text('daemon_id'),
+		daemonUrl: text('daemon_url').notNull(),
+		daemonToken: text('daemon_token'),
+		pairingPayload: text('pairing_payload'),
+		status: text('status').notNull(),
+		stepsJson: text('steps_json').notNull(),
+		createdAt: text('created_at').notNull(),
+		updatedAt: text('updated_at').notNull()
+	},
+	(table) => [index('idx_onboarding_drafts_user').on(table.userId, table.status)]
+);
+
 // --- Better Auth tables ------------------------------------------------------
 
 export const user = sqliteTable('user', {

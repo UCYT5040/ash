@@ -1,0 +1,363 @@
+export class DaemonClientError extends Error {
+	readonly status?: number;
+	readonly unreachable: boolean;
+
+	constructor(message: string, opts: { status?: number; unreachable?: boolean } = {}) {
+		super(message);
+		this.name = 'DaemonClientError';
+		this.status = opts.status;
+		this.unreachable = Boolean(opts.unreachable);
+	}
+}
+
+export interface DaemonHealthResponse {
+	ok: boolean;
+	version: string;
+	daemonId: string | null;
+	port: number;
+	coordinatorConnected: boolean;
+}
+
+export interface SecretStatusSummary {
+	configured: boolean;
+	source: 'env' | 'keychain' | 'file' | null;
+}
+
+export interface DaemonConfigResponse {
+	config: {
+		ariBaseUrl?: string;
+		defaultProgram?: string;
+		decisions?: {
+			provider?: 'jev' | 'gemini';
+			endpoint?: string;
+			model?: string;
+		};
+		runner?: {
+			backend?: 'auto' | 'podman' | 'docker' | 'bottles' | 'host';
+			defaultImage?: string;
+			memoryLimit?: string;
+			cpuLimit?: number;
+			pidsLimit?: number;
+			terminal?: string;
+			browser?: 'default' | 'chromium';
+			chromiumPath?: string;
+			bottleName?: string;
+		};
+		acp?: {
+			provider?: 'opencode' | 'antigravity' | 'claude' | 'grok';
+			model?: string;
+		};
+		coordinator?: {
+			url?: string;
+			daemonId?: string;
+			reviewerId?: string;
+		};
+		daemon?: {
+			port?: number;
+			allowedOrigins?: string[];
+			enrolledPrograms?: string[];
+			backgroundTriageConcurrency?: number;
+		};
+	};
+	resolved: {
+		ariBaseUrl: string;
+		decisions: { provider: 'jev' | 'gemini'; endpoint: string; model: string } | null;
+		runner: {
+			backend: 'auto' | 'podman' | 'docker' | 'bottles' | 'host';
+			defaultImage?: string;
+			memoryLimit: string;
+			cpuLimit: number;
+			pidsLimit: number;
+			terminal?: string;
+			browser: 'default' | 'chromium';
+			chromiumPath?: string;
+			bottleName?: string;
+		};
+		acp: { provider: 'opencode' | 'antigravity' | 'claude' | 'grok'; model: string } | null;
+		coordinator: { url: string; daemonId: string; reviewerId: string } | null;
+		daemon: {
+			port: number;
+			allowedOrigins: string[];
+			enrolledPrograms: string[];
+			backgroundTriageConcurrency: number;
+		};
+	};
+	secrets: {
+		ari: SecretStatusSummary;
+		decisionsJev: SecretStatusSummary;
+		decisionsGemini: SecretStatusSummary;
+		coordinator: SecretStatusSummary;
+	};
+}
+
+export interface DaemonStatusResponse extends DaemonConfigResponse {
+	daemonId: string | null;
+	version: string;
+	platform: string;
+	port: number;
+	coordinator: {
+		configured: boolean;
+		connected: boolean;
+		sseConnected: boolean;
+		url: string | null;
+		daemonId: string | null;
+		reviewerId: string | null;
+		lastHeartbeatAt: string | null;
+		lastError: string | null;
+	};
+	backgroundTriage: {
+		enabled: boolean;
+		enrolledPrograms: string[];
+		concurrency: number;
+		activeBackground: number;
+		totalJobs: number;
+	};
+	activeDemos: number;
+}
+
+export interface DoctorReportResponse {
+	ok: boolean;
+	checks: Array<{
+		name: string;
+		status: 'ok' | 'warn' | 'fail';
+		detail: string;
+	}>;
+}
+
+export interface AriProgramSummary {
+	id: string;
+	name: string;
+	color?: string;
+	iconUrl?: string;
+	cardBgUrl?: string;
+	pending?: number;
+	firstWaitingId?: string | null;
+	member?: boolean;
+}
+
+export interface AriProgramsResponse {
+	programs: AriProgramSummary[];
+	enrolledPrograms: string[];
+}
+
+export interface AcpProviderDetection {
+	id: 'opencode' | 'antigravity' | 'claude' | 'grok';
+	label: string;
+	binary: string;
+	binaryPath: string;
+	supportsModelList: boolean;
+}
+
+export interface AcpCapabilitiesResponse {
+	providers: AcpProviderDetection[];
+	configured: { provider: 'opencode' | 'antigravity' | 'claude' | 'grok'; model: string } | null;
+	models?: string[];
+}
+
+export interface BottleSummary {
+	name: string;
+	sandboxed?: boolean;
+}
+
+export interface BottlesCapabilitiesResponse {
+	cli: { mode: 'native' | 'flatpak'; prefix: string[] } | null;
+	bottles: BottleSummary[];
+	configuredBottle: string | null;
+}
+
+export function normalizeLoopbackUrl(rawPortOrUrl: string | number): string {
+	const text = String(rawPortOrUrl).trim();
+	if (/^\d+$/.test(text)) {
+		const port = Number.parseInt(text, 10);
+		if (port < 1024 || port > 65535) {
+			throw new DaemonClientError('Daemon port must be between 1024 and 65535.');
+		}
+		return `http://127.0.0.1:${port}`;
+	}
+	try {
+		const parsed = new URL(text);
+		if (
+			parsed.protocol !== 'http:' ||
+			(parsed.hostname !== '127.0.0.1' &&
+				parsed.hostname !== 'localhost' &&
+				parsed.hostname !== '[::1]')
+		) {
+			throw new DaemonClientError('Daemon URL must use http://127.0.0.1 or http://localhost.');
+		}
+		return parsed.origin;
+	} catch (err) {
+		if (err instanceof DaemonClientError) throw err;
+		throw new DaemonClientError(`Invalid daemon port or URL "${text}".`);
+	}
+}
+
+async function daemonFetch<T>(
+	baseUrl: string,
+	path: string,
+	options: {
+		method?: string;
+		token?: string;
+		body?: unknown;
+		signal?: AbortSignal;
+	} = {}
+): Promise<T> {
+	const url = `${baseUrl.replace(/\/+$/, '')}${path}`;
+	const headers: Record<string, string> = {};
+	if (options.token) {
+		headers.authorization = `Bearer ${options.token}`;
+	}
+	if (options.body !== undefined) {
+		headers['content-type'] = 'application/json';
+	}
+
+	let response: Response;
+	try {
+		response = await fetch(url, {
+			method: options.method ?? 'GET',
+			headers,
+			cache: 'no-store',
+			body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+			signal: options.signal
+		});
+	} catch (err) {
+		if (err instanceof DOMException && err.name === 'AbortError') {
+			throw err;
+		}
+		throw new DaemonClientError(
+			`Could not reach your local daemon at ${baseUrl}. Make sure ash daemon is running.`,
+			{ unreachable: true }
+		);
+	}
+
+	let data: unknown = null;
+	const text = await response.text();
+	if (text) {
+		try {
+			data = JSON.parse(text);
+		} catch {
+			data = null;
+		}
+	}
+
+	if (!response.ok) {
+		const message =
+			data && typeof data === 'object' && 'error' in data && typeof data.error === 'string'
+				? data.error
+				: `Local daemon returned HTTP ${response.status}.`;
+		throw new DaemonClientError(message, { status: response.status });
+	}
+
+	return data as T;
+}
+
+export function checkDaemonHealth(
+	baseUrl: string,
+	signal?: AbortSignal
+): Promise<DaemonHealthResponse> {
+	return daemonFetch<DaemonHealthResponse>(baseUrl, '/health', { signal });
+}
+
+export function getDaemonStatus(
+	baseUrl: string,
+	token: string,
+	signal?: AbortSignal
+): Promise<DaemonStatusResponse> {
+	return daemonFetch<DaemonStatusResponse>(baseUrl, '/api/status', { token, signal });
+}
+
+export function getDaemonDoctor(
+	baseUrl: string,
+	token: string,
+	signal?: AbortSignal
+): Promise<DoctorReportResponse> {
+	return daemonFetch<DoctorReportResponse>(baseUrl, '/api/doctor', { token, signal });
+}
+
+export function getDaemonConfig(
+	baseUrl: string,
+	token: string,
+	signal?: AbortSignal
+): Promise<DaemonConfigResponse> {
+	return daemonFetch<DaemonConfigResponse>(baseUrl, '/api/config', { token, signal });
+}
+
+export function patchDaemonConfig(
+	baseUrl: string,
+	token: string,
+	patch: Record<string, unknown>
+): Promise<DaemonConfigResponse> {
+	return daemonFetch<DaemonConfigResponse>(baseUrl, '/api/config', {
+		method: 'PATCH',
+		token,
+		body: patch
+	});
+}
+
+export function saveAriSecret(
+	baseUrl: string,
+	token: string,
+	cookie: string,
+	verify = true
+): Promise<{ ok: true; backend: 'keychain' | 'file'; warning: string | null }> {
+	return daemonFetch(baseUrl, '/api/secrets/ari', {
+		method: 'PUT',
+		token,
+		body: { cookie, verify }
+	});
+}
+
+export function getAriPrograms(baseUrl: string, token: string): Promise<AriProgramsResponse> {
+	return daemonFetch<AriProgramsResponse>(baseUrl, '/api/ari/programs', { token });
+}
+
+export function getAcpCapabilities(
+	baseUrl: string,
+	token: string,
+	modelsFor?: string
+): Promise<AcpCapabilitiesResponse> {
+	const qs = modelsFor ? `?models=${encodeURIComponent(modelsFor)}` : '';
+	return daemonFetch<AcpCapabilitiesResponse>(baseUrl, `/api/capabilities/acp${qs}`, { token });
+}
+
+export function saveDecisionsSecret(
+	baseUrl: string,
+	token: string,
+	provider: 'jev' | 'gemini',
+	apiKey: string
+): Promise<{ ok: true; backend: 'keychain' | 'file'; warning: string | null }> {
+	return daemonFetch(baseUrl, '/api/secrets/decisions', {
+		method: 'PUT',
+		token,
+		body: { provider, apiKey }
+	});
+}
+
+export function deleteDecisionsSecret(
+	baseUrl: string,
+	token: string,
+	provider: 'jev' | 'gemini'
+): Promise<{ ok: true }> {
+	return daemonFetch(baseUrl, `/api/secrets/decisions/${provider}`, {
+		method: 'DELETE',
+		token
+	});
+}
+
+export function getBottlesCapabilities(
+	baseUrl: string,
+	token: string
+): Promise<BottlesCapabilitiesResponse> {
+	return daemonFetch<BottlesCapabilitiesResponse>(baseUrl, '/api/capabilities/bottles', { token });
+}
+
+export async function disconnectDaemonCoordinator(baseUrl: string, token: string): Promise<void> {
+	try {
+		await daemonFetch(baseUrl, '/api/secrets/coordinator', {
+			method: 'DELETE',
+			token,
+			signal: AbortSignal.timeout(2500)
+		});
+	} catch {
+		// Best-effort cleanup during cancel.
+	}
+}

@@ -28,7 +28,8 @@
 	},
 	"dependencies": {
 		"@ash/shared": "workspace:*",
-		"better-auth": "^1.7.32"
+		"better-auth": "^1.7.32",
+		"zod": "^3.24.0"
 	},
 	"devDependencies": {
 		"@eslint/js": "^10.0.1",
