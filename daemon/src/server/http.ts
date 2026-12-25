@@ -492,6 +492,8 @@ export async function createDaemonServer(
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: listenPort,
+    // Keep long-lived SSE connections (/api/events) open past Bun's 10s default idle timeout.
+    idleTimeout: 0,
     async fetch(request): Promise<Response> {
       const url = new URL(request.url);
       const pathname = url.pathname;

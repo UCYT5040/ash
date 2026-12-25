@@ -733,56 +733,75 @@ export function subscribeDaemonEvents(
 	const url = `${baseUrl.replace(/\/+$/, '')}/api/events`;
 
 	void (async () => {
-		try {
-			const res = await fetch(url, {
-				headers: { authorization: `Bearer ${token}` },
-				cache: 'no-store',
-				signal: abort.signal
-			});
-			if (!res.ok || !res.body) {
-				handlers.onError?.();
-				return;
-			}
-			const reader = res.body.getReader();
-			const decoder = new TextDecoder();
-			let buffer = '';
+		let attempt = 0;
+		while (!abort.signal.aborted) {
+			try {
+				const res = await fetch(url, {
+					headers: { authorization: `Bearer ${token}` },
+					cache: 'no-store',
+					signal: abort.signal
+				});
+				if (!res.ok || !res.body) {
+					handlers.onError?.();
+				} else {
+					attempt = 0;
+					const reader = res.body.getReader();
+					const decoder = new TextDecoder();
+					let buffer = '';
 
-			while (!abort.signal.aborted) {
-				const { value, done } = await reader.read();
-				if (done) break;
-				buffer += decoder.decode(value, { stream: true });
+					while (!abort.signal.aborted) {
+						const { value, done } = await reader.read();
+						if (done) break;
+						buffer += decoder.decode(value, { stream: true });
 
-				while (true) {
-					const sep = buffer.indexOf('\n\n');
-					if (sep === -1) break;
-					const frame = buffer.slice(0, sep);
-					buffer = buffer.slice(sep + 2);
+						while (true) {
+							const sep = buffer.indexOf('\n\n');
+							if (sep === -1) break;
+							const frame = buffer.slice(0, sep);
+							buffer = buffer.slice(sep + 2);
 
-					let eventName = '';
-					const dataLines: string[] = [];
-					for (const line of frame.split(/\r?\n/)) {
-						if (line.startsWith('event:')) eventName = line.slice(6).trim();
-						else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
-					}
-					if (!eventName || dataLines.length === 0) continue;
-					try {
-						const payload = JSON.parse(dataLines.join('\n')) as unknown;
-						if (eventName === 'job') {
-							handlers.onJob?.(payload as DaemonJobSummary);
-						} else if (eventName === 'demo') {
-							handlers.onDemo?.(payload as DemoRecordSummary);
-						} else if (eventName === 'acp') {
-							handlers.onAcp?.(payload as AcpStreamEvent);
-						} else if (eventName === 'coordinator.event') {
-							handlers.onCoordinatorEvent?.(payload);
+							let eventName = '';
+							const dataLines: string[] = [];
+							for (const line of frame.split(/\r?\n/)) {
+								if (line.startsWith('event:')) eventName = line.slice(6).trim();
+								else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+							}
+							if (!eventName || dataLines.length === 0) continue;
+							try {
+								const payload = JSON.parse(dataLines.join('\n')) as unknown;
+								if (eventName === 'job') {
+									handlers.onJob?.(payload as DaemonJobSummary);
+								} else if (eventName === 'demo') {
+									handlers.onDemo?.(payload as DemoRecordSummary);
+								} else if (eventName === 'acp') {
+									handlers.onAcp?.(payload as AcpStreamEvent);
+								} else if (eventName === 'coordinator.event') {
+									handlers.onCoordinatorEvent?.(payload);
+								}
+							} catch {
+								// ignore malformed event payload
+							}
 						}
-					} catch {
-						// ignore malformed event payload
 					}
 				}
+			} catch {
+				if (!abort.signal.aborted) handlers.onError?.();
 			}
-		} catch {
-			if (!abort.signal.aborted) handlers.onError?.();
+
+			if (abort.signal.aborted) break;
+			const delayMs = Math.min(5000, 1000 * Math.pow(2, attempt));
+			attempt += 1;
+			await new Promise<void>((resolve) => {
+				const timer = setTimeout(resolve, delayMs);
+				abort.signal.addEventListener(
+					'abort',
+					() => {
+						clearTimeout(timer);
+						resolve();
+					},
+					{ once: true }
+				);
+			});
 		}
 	})();
 

@@ -10,6 +10,7 @@
 		deleteHorizonsSecret,
 		getAriPrograms,
 		getDaemonStatus,
+		listDaemonJobs,
 		saveHorizonsSecret,
 		startLearningJob,
 		subscribeDaemonEvents,
@@ -52,6 +53,63 @@
 	let activeJob = $state<DaemonJobSummary | null>(null);
 	let statusText = $state<string | null>(null);
 	let starting = $state(false);
+	const completedJobIds = new Set<string>();
+
+	function handleLearnJobUpdate(job: DaemonJobSummary) {
+		if (job.kind !== 'learn') return;
+		const isRunning = job.status === 'queued' || job.status === 'running';
+		if (isRunning) {
+			activeJob = job;
+			if (job.summary) statusText = job.summary;
+			return;
+		}
+		if (activeJob?.id === job.id) {
+			activeJob = null;
+		}
+		if (job.summary) statusText = job.summary;
+		if (completedJobIds.has(job.id)) return;
+		completedJobIds.add(job.id);
+		if (job.status === 'completed') {
+			toaster.success({
+				title: 'Style analysis complete',
+				description: job.summary ?? 'Your style profile has been updated.'
+			});
+			void invalidateAll();
+		} else if (job.status === 'failed') {
+			toaster.error({
+				title: 'Style analysis failed',
+				description: job.error ?? 'Check your daemon logs.'
+			});
+		}
+	}
+
+	async function syncLearnJobs(
+		target: { daemonUrl: string; daemonToken: string },
+		opts: { notifyIfFinishedId?: string } = {}
+	) {
+		try {
+			const res = await listDaemonJobs(
+				target.daemonUrl,
+				target.daemonToken,
+				AbortSignal.timeout(2500)
+			);
+			const runningLearn = res.jobs.find(
+				(j) => j.kind === 'learn' && (j.status === 'queued' || j.status === 'running')
+			);
+			if (runningLearn) {
+				handleLearnJobUpdate(runningLearn);
+				return;
+			}
+			if (opts.notifyIfFinishedId) {
+				const finished = res.jobs.find((j) => j.id === opts.notifyIfFinishedId);
+				if (finished) {
+					handleLearnJobUpdate(finished);
+				}
+			}
+		} catch {
+			// Ignore transient poll errors while SSE reconnects.
+		}
+	}
 
 	async function connect() {
 		connecting = true;
@@ -108,30 +166,21 @@
 			ariPrograms = [...knownPrograms];
 		}
 
+		await syncLearnJobs(found);
+
 		unsubscribeSse = subscribeDaemonEvents(found.daemonUrl, found.daemonToken, {
 			onJob: (job) => {
-				if (job.kind !== 'learn') return;
-				const running = job.status === 'queued' || job.status === 'running';
-				activeJob = running ? job : null;
-				if (job.summary) statusText = job.summary;
-				if (!running) {
-					if (job.status === 'completed') {
-						toaster.success({
-							title: 'Style analysis complete',
-							description: job.summary ?? 'Your style profile has been updated.'
-						});
-						void invalidateAll();
-					} else if (job.status === 'failed') {
-						toaster.error({
-							title: 'Style analysis failed',
-							description: job.error ?? 'Check your daemon logs.'
-						});
-					}
-				}
+				handleLearnJobUpdate(job);
 			},
 			onAcp: (ev) => {
-				if (ev.programSlug === '__learning__' && ev.kind === 'status') {
+				if (ev.programSlug !== '__learning__') return;
+				if (ev.kind === 'status') {
 					statusText = ev.text;
+				} else if (ev.kind === 'done' || ev.kind === 'error') {
+					statusText = ev.text;
+					if (daemon) {
+						void syncLearnJobs(daemon, { notifyIfFinishedId: activeJob?.id });
+					}
 				}
 			}
 		});
@@ -240,6 +289,15 @@
 	const running = $derived(starting || Boolean(activeJob));
 	$effect(() => {
 		onRunningChange?.(running);
+	});
+	$effect(() => {
+		const target = daemon;
+		const trackedId = activeJob?.id;
+		if (!target || !trackedId) return;
+		const timer = setInterval(() => {
+			void syncLearnJobs(target, { notifyIfFinishedId: trackedId });
+		}, 3000);
+		return () => clearInterval(timer);
 	});
 	const canStart = $derived(
 		Boolean(daemon) &&
