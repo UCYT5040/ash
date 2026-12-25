@@ -5,6 +5,7 @@ import { registerAcpCommands } from "./cli/commands/acp";
 import { registerAriCommands } from "./cli/commands/ari";
 import { registerChecksCommands } from "./cli/commands/checks";
 import { registerCoordinatorCommands } from "./cli/commands/coordinator";
+import { registerDaemonCommands } from "./cli/commands/daemon";
 import { registerDecisionsCommands } from "./cli/commands/decisions";
 import { registerDemoCommands } from "./cli/commands/demo";
 import { registerDoctorCommand } from "./cli/commands/doctor";
@@ -94,6 +95,7 @@ async function main(): Promise<void> {
   registerDemoCommands(program, getContext);
   registerAcpCommands(program, getContext);
   registerCoordinatorCommands(program, getContext);
+  registerDaemonCommands(program, getContext, version);
   registerMcpCommand(program, getContext);
   registerTriageCommand(program, getContext);
   registerDoctorCommand(program, getContext);

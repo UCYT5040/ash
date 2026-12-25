@@ -199,3 +199,14 @@ export const SseEventSchema = z.discriminatedUnion("event", [
   }),
 ]);
 export type SseEvent = z.infer<typeof SseEventSchema>;
+
+// --- Web <-> Local Daemon Pairing Payload ------------------------------------
+
+export const DaemonPairingPayloadSchema = z.object({
+  daemonToken: z.string().min(16),
+  coordinatorUrl: z.string().url().optional(),
+  coordinatorToken: z.string().min(1).optional(),
+  reviewerId: z.string().min(1).optional(),
+  webOrigin: z.string().url().optional(),
+});
+export type DaemonPairingPayload = z.infer<typeof DaemonPairingPayloadSchema>;

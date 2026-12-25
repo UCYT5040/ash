@@ -26,15 +26,7 @@ function formatMode(mode: number): string {
   return `0${mode.toString(8).padStart(3, "0")}`;
 }
 
-export function registerDoctorCommand(
-  program: Command,
-  getContext: () => CliContext,
-): void {
-  program
-    .command("doctor")
-    .description("Check local configuration, credentials, and Ari connectivity")
-    .action(async () => {
-      const ctx = getContext();
+export async function collectDoctorReport(ctx: CliContext): Promise<DoctorReport> {
       const checks: DoctorCheck[] = [];
 
       // 1. Bun runtime
@@ -318,10 +310,22 @@ export function registerDoctorCommand(
       }
 
       const hasFailure = checks.some((check) => check.status === "fail");
-      const report: DoctorReport = {
+      return {
         ok: !hasFailure,
         checks,
       };
+}
+
+export function registerDoctorCommand(
+  program: Command,
+  getContext: () => CliContext,
+): void {
+  program
+    .command("doctor")
+    .description("Check local configuration, credentials, and Ari connectivity")
+    .action(async () => {
+      const ctx = getContext();
+      const report = await collectDoctorReport(ctx);
 
       ctx.output.data(report, (rep) =>
         rep.checks
@@ -329,7 +333,7 @@ export function registerDoctorCommand(
           .join("\n"),
       );
 
-      if (hasFailure) {
+      if (!report.ok) {
         process.exitCode = 1;
       }
     });

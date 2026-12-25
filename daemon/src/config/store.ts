@@ -21,6 +21,7 @@ export const DEFAULT_BINARY_IMAGE = "debian:bookworm-slim";
 export const DEFAULT_MEMORY_LIMIT = "1g";
 export const DEFAULT_CPU_LIMIT = 2;
 export const DEFAULT_PIDS_LIMIT = 256;
+export const DEFAULT_DAEMON_PORT = 4190;
 
 const httpUrlSchema = z
   .string()
@@ -105,6 +106,21 @@ export interface ResolvedCoordinatorConfig {
   reviewerId: string;
 }
 
+export const daemonConfigSchema = z.object({
+  port: z.number().int().min(1024).max(65535).optional(),
+  allowedOrigins: z.array(httpUrlSchema).optional(),
+  enrolledPrograms: z.array(z.string().min(1)).optional(),
+  backgroundTriageConcurrency: z.number().int().min(0).max(8).optional(),
+});
+export type DaemonConfig = z.infer<typeof daemonConfigSchema>;
+
+export interface ResolvedDaemonConfig {
+  port: number;
+  allowedOrigins: string[];
+  enrolledPrograms: string[];
+  backgroundTriageConcurrency: number;
+}
+
 export const configSchema = z.object({
   ariBaseUrl: httpUrlSchema.optional(),
   defaultProgram: z.string().min(1).optional(),
@@ -112,6 +128,7 @@ export const configSchema = z.object({
   runner: runnerConfigSchema.optional(),
   acp: acpConfigSchema.optional(),
   coordinator: coordinatorConfigSchema.optional(),
+  daemon: daemonConfigSchema.optional(),
 });
 export type AshConfig = z.infer<typeof configSchema>;
 
@@ -290,5 +307,14 @@ export function resolveCoordinatorConfig(
     url: normalizeBaseUrl(urlRaw),
     daemonId,
     reviewerId,
+  };
+}
+
+export function resolveDaemonConfig(config: AshConfig): ResolvedDaemonConfig {
+  return {
+    port: config.daemon?.port ?? DEFAULT_DAEMON_PORT,
+    allowedOrigins: [...new Set((config.daemon?.allowedOrigins ?? []).map((u) => u.trim()).filter(Boolean))],
+    enrolledPrograms: [...new Set((config.daemon?.enrolledPrograms ?? []).map((p) => p.trim()).filter(Boolean))],
+    backgroundTriageConcurrency: config.daemon?.backgroundTriageConcurrency ?? 0,
   };
 }
