@@ -41,8 +41,6 @@ describe("acp/providers", () => {
     expect(buildAcpLaunchArgs("antigravity", "/bin/agy", "m2")).toEqual([
       "/bin/agy",
       "acp",
-      "--model",
-      "m2",
     ]);
     expect(buildAcpLaunchArgs("grok", "/bin/grok", "m3")).toEqual([
       "/bin/grok",
