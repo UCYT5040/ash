@@ -5,6 +5,7 @@ import {
   resolveRejectMessagesConfig,
   type AcpAvailableCommand,
   type AcpSession,
+  type LearningTrainRequest,
   type TranscriptEntry,
 } from "@ash/shared";
 import {
@@ -26,23 +27,36 @@ import {
   runChecks,
 } from "../checks/runner";
 import type { RepoHandle } from "../checks/types";
-import { loadAriCookie, loadDecisionApiKey, type CredentialOptions } from "../config/credentials";
+import {
+  loadAriCookie,
+  loadDecisionApiKey,
+  loadHorizonsCookie,
+  type CredentialOptions,
+} from "../config/credentials";
 import {
   readConfig,
   resolveAcpConfig,
   resolveBaseUrl,
   resolveDaemonConfig,
   resolveDecisionsConfig,
+  resolveHorizonsBaseUrl,
   resolveRunnerConfig,
 } from "../config/store";
 import { LeaseConflictError } from "../coordinator/client";
 import { createDecisionClient } from "../decisions/client";
 import type { DecisionClient } from "../decisions/types";
+import { HorizonsAdapter } from "../horizons/adapter";
+import { analyzeReviewerStyle } from "../learning/analyzer";
+import {
+  sampleAriPastReviews,
+  sampleHorizonsPastReviews,
+  type SampledPastReview,
+} from "../learning/sampler";
 import { detectDemoRecipe } from "../runner/detect-recipe";
 import { resolveBottlesRunner, resolveCommandRunner } from "../runner/resolve";
 import type { CoordinatorBridge } from "./bridge";
 
-export type DaemonJobKind = "check" | "triage" | "chat";
+export type DaemonJobKind = "check" | "triage" | "chat" | "learn";
 export type DaemonJobSource = "manual" | "background";
 export type DaemonJobStatus = "queued" | "running" | "completed" | "failed" | "skipped";
 
@@ -647,6 +661,10 @@ export class DaemonJobManager {
         throw new Error("ACP provider and model are not configured.");
       }
 
+      const learningContext = coord
+        ? await coord.client.getLearningContext(opts.programSlug).catch(() => null)
+        : null;
+
       const mcpScriptPath = fileURLToPath(new URL("../index.ts", import.meta.url));
       const ownerReviewerId =
         coord?.reviewerId ||
@@ -672,6 +690,8 @@ export class DaemonJobManager {
         forceFresh: Boolean(opts.fresh || opts.takeover),
         remoteHandoffTranscript,
         feedbackPrompt: opts.feedbackPrompt,
+        reviewGuide: learningContext?.reviewGuide.content,
+        styleProfile: learningContext?.styleProfile ?? null,
         deterministicRejection,
         acpStore,
         mcpScriptPath,
@@ -1052,6 +1072,155 @@ export class DaemonJobManager {
       }
     } finally {
       this.polling = false;
+    }
+  }
+
+  startLearningJob(opts: LearningTrainRequest): DaemonJob {
+    const key = this.jobKey("__learning__", "style-profile");
+    const activeId = this.inFlightKeys.get(key);
+    if (activeId) {
+      const active = this.jobs.get(activeId);
+      if (active) return { ...active };
+    }
+
+    const job = this.recordJob({
+      id: randomUUID(),
+      kind: "learn",
+      source: "manual",
+      programSlug: "__learning__",
+      projectId: "style-profile",
+      status: "running",
+      startedAt: new Date().toISOString(),
+      finishedAt: null,
+      error: null,
+      summary: "Starting review sampling…",
+    });
+    this.inFlightKeys.set(key, job.id);
+
+    void this.runLearningJobInternal(job.id, opts).finally(() => {
+      if (this.inFlightKeys.get(key) === job.id) {
+        this.inFlightKeys.delete(key);
+      }
+    });
+
+    return job;
+  }
+
+  private async runLearningJobInternal(
+    jobId: string,
+    opts: LearningTrainRequest,
+  ): Promise<void> {
+    const emitProgress = (msg: string) => {
+      this.updateJob(jobId, { summary: msg });
+      this.onAcpStream?.({
+        kind: "status",
+        programSlug: "__learning__",
+        projectId: "style-profile",
+        text: msg,
+      });
+    };
+
+    try {
+      const config = await readConfig(this.configPath);
+      const acpConfig = resolveAcpConfig(config);
+      if (!acpConfig) {
+        throw new Error("ACP provider and model are not configured.");
+      }
+
+      const samples: SampledPastReview[] = [];
+      let ariCount = 0;
+      let horizonsCount = 0;
+
+      if (opts.ari?.enabled) {
+        const ariCred = await loadAriCookie(this.credentialOptions);
+        if (!ariCred) {
+          throw new Error("Ari session cookie is not configured.");
+        }
+        const programs =
+          opts.ari.programs.length > 0
+            ? opts.ari.programs
+            : resolveDaemonConfig(config).enrolledPrograms;
+        if (programs.length === 0) {
+          throw new Error("Select at least one Ari program to sample.");
+        }
+        const adapter = new AriAdapter({
+          baseUrl: resolveBaseUrl(config),
+          cookie: ariCred.value,
+        });
+        const coord = this.bridge.getClient();
+        const ariSamples = await sampleAriPastReviews(adapter, {
+          programs,
+          limit: opts.ari.limit,
+          mineOnly: opts.ari.mineOnly,
+          reviewerSlackId: coord?.reviewerId ?? null,
+          onProgress: emitProgress,
+        });
+        ariCount = ariSamples.length;
+        samples.push(...ariSamples);
+      }
+
+      if (opts.horizons?.enabled) {
+        const horizonsCred = await loadHorizonsCookie(this.credentialOptions);
+        if (!horizonsCred) {
+          throw new Error("Horizons session cookie is not configured.");
+        }
+        const adapter = new HorizonsAdapter({
+          baseUrl: opts.horizons.baseUrl ?? resolveHorizonsBaseUrl(config),
+          cookie: horizonsCred.value,
+        });
+        const hSamples = await sampleHorizonsPastReviews(adapter, {
+          limit: opts.horizons.limit,
+          mineOnly: opts.horizons.mineOnly,
+          onProgress: emitProgress,
+        });
+        horizonsCount = hSamples.length;
+        samples.push(...hSamples);
+      }
+
+      if (samples.length === 0) {
+        throw new Error("No past reviews with written notes were found for the selected sources.");
+      }
+
+      emitProgress(
+        `Analyzing ${samples.length} review(s) (${ariCount} Ari, ${horizonsCount} Horizons)…`,
+      );
+      const profile = await analyzeReviewerStyle({
+        provider: acpConfig.provider,
+        model: acpConfig.model,
+        samples,
+        onStatus: emitProgress,
+      });
+
+      const coord = this.bridge.getClient();
+      if (coord) {
+        emitProgress("Saving style profile to coordinator…");
+        await coord.client.saveStyleProfile(profile);
+      }
+
+      this.onAcpStream?.({
+        kind: "done",
+        programSlug: "__learning__",
+        projectId: "style-profile",
+        text: `Analyzed ${samples.length} reviews (${ariCount} Ari, ${horizonsCount} Horizons).`,
+      });
+      this.updateJob(jobId, {
+        status: "completed",
+        finishedAt: new Date().toISOString(),
+        summary: `Analyzed ${samples.length} reviews (${ariCount} Ari, ${horizonsCount} Horizons)`,
+      });
+    } catch (err) {
+      const errorText = err instanceof Error ? err.message : String(err);
+      this.onAcpStream?.({
+        kind: "error",
+        programSlug: "__learning__",
+        projectId: "style-profile",
+        text: errorText,
+      });
+      this.updateJob(jobId, {
+        status: "failed",
+        finishedAt: new Date().toISOString(),
+        error: errorText,
+      });
     }
   }
 }

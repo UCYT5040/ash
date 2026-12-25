@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { House, Inbox, LogOut, Server, SlidersHorizontal } from '@lucide/svelte';
+	import { GraduationCap, House, Inbox, LogOut, Server, SlidersHorizontal } from '@lucide/svelte';
 	import { Navigation } from '@skeletonlabs/skeleton-svelte';
 	import { goto, invalidateAll } from '$app/navigation';
 	import { page } from '$app/state';
@@ -13,7 +13,8 @@
 		{ label: 'Home', href: '/dashboard', icon: House, exact: true },
 		{ label: 'Queue', href: '/dashboard/queue', icon: Inbox, exact: false },
 		{ label: 'Daemons', href: '/dashboard/daemons', icon: Server, exact: false },
-		{ label: 'Customize', href: '/dashboard/customize', icon: SlidersHorizontal, exact: false }
+		{ label: 'Customize', href: '/dashboard/customize', icon: SlidersHorizontal, exact: false },
+		{ label: 'Learning', href: '/dashboard/learning', icon: GraduationCap, exact: false }
 	];
 
 	function isActive(href: string, exact: boolean): boolean {

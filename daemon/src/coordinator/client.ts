@@ -4,8 +4,10 @@ import {
   DaemonRegisterResponseSchema,
   LeaseAcquireResponseSchema,
   LeaseTransferResponseSchema,
+  LearningContextSchema,
   ProjectAssignmentSchema,
   ReviewerPreferencesSchema,
+  ReviewerStyleProfileSchema,
   TranscriptEntrySchema,
   type AuditUploadRequest,
   type DaemonLease,
@@ -14,9 +16,11 @@ import {
   type DaemonRegisterResponse,
   type LeaseAcquireRequest,
   type LeaseTransferRequest,
+  type LearningContext,
   type ProjectAssignment,
   type RecommendationUploadRequest,
   type ReviewerPreferences,
+  type ReviewerStyleProfile,
   type TranscriptAppendRequest,
   type TranscriptEntry,
 } from "@ash/shared";
@@ -69,6 +73,16 @@ const transcriptResponseSchema = z.object({
 const preferencesResponseSchema = z.object({
   ok: z.literal(true),
   preferences: ReviewerPreferencesSchema,
+});
+
+const learningContextResponseSchema = z.object({
+  ok: z.literal(true),
+  context: LearningContextSchema,
+});
+
+const styleProfileResponseSchema = z.object({
+  ok: z.literal(true),
+  styleProfile: ReviewerStyleProfileSchema,
 });
 
 export class CoordinatorClient {
@@ -238,5 +252,20 @@ export class CoordinatorClient {
     const { status, data } = await this.requestJson("GET", "/api/v1/preferences");
     this.assertOk(status, data, "Get preferences failed");
     return preferencesResponseSchema.parse(data).preferences;
+  }
+
+  async getLearningContext(programSlug: string): Promise<LearningContext> {
+    const { status, data } = await this.requestJson(
+      "GET",
+      `/api/v1/learning/context?program=${encodeURIComponent(programSlug)}`,
+    );
+    this.assertOk(status, data, "Get learning context failed");
+    return learningContextResponseSchema.parse(data).context;
+  }
+
+  async saveStyleProfile(profile: ReviewerStyleProfile): Promise<ReviewerStyleProfile> {
+    const { status, data } = await this.requestJson("PUT", "/api/v1/learning/style", profile);
+    this.assertOk(status, data, "Save style profile failed");
+    return styleProfileResponseSchema.parse(data).styleProfile;
   }
 }

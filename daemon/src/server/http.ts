@@ -1,3 +1,4 @@
+import { LearningTrainRequestSchema } from "@ash/shared";
 import { z } from "zod";
 import { createSqliteAcpStore } from "../acp/store";
 import { probeAcpAvailableCommands } from "../acp/triage";
@@ -13,12 +14,15 @@ import {
   deleteAriCookie,
   deleteCoordinatorToken,
   deleteDecisionApiKey,
+  deleteHorizonsCookie,
   loadAriCookie,
   loadCoordinatorToken,
   loadDecisionApiKey,
+  loadHorizonsCookie,
   saveAriCookie,
   saveCoordinatorToken,
   saveDecisionApiKey,
+  saveHorizonsCookie,
   type CredentialOptions,
   type LoadedCredential,
 } from "../config/credentials";
@@ -32,12 +36,14 @@ import {
   resolveCoordinatorConfig,
   resolveDaemonConfig,
   resolveDecisionsConfig,
+  resolveHorizonsBaseUrl,
   resolveRunnerConfig,
   runnerBackendSchema,
   writeConfig,
   type AshConfig,
 } from "../config/store";
 import { CoordinatorClient } from "../coordinator/client";
+import { HorizonsAdapter } from "../horizons/adapter";
 import { detectBottlesCli, listBottlesDetailed } from "../runner/bottles";
 import { createSqliteBrowserScriptStore } from "../runner/browser-scripts";
 import { DemoLauncher } from "../runner/demo-launcher";
@@ -67,6 +73,7 @@ const httpUrlSchema = z
 
 const configPatchSchema = z.object({
   ariBaseUrl: httpUrlSchema.nullable().optional(),
+  horizonsBaseUrl: httpUrlSchema.nullable().optional(),
   defaultProgram: z.string().min(1).nullable().optional(),
   decisions: z
     .object({
@@ -118,6 +125,12 @@ const configPatchSchema = z.object({
 
 const ariSecretSchema = z.object({
   cookie: z.string().min(1),
+  verify: z.boolean().optional(),
+});
+
+const horizonsSecretSchema = z.object({
+  cookie: z.string().min(1),
+  baseUrl: httpUrlSchema.optional(),
   verify: z.boolean().optional(),
 });
 
@@ -197,6 +210,10 @@ function applyConfigPatch(current: AshConfig, patch: z.infer<typeof configPatchS
   if (patch.ariBaseUrl !== undefined) {
     if (patch.ariBaseUrl === null) delete next.ariBaseUrl;
     else next.ariBaseUrl = normalizeBaseUrl(patch.ariBaseUrl);
+  }
+  if (patch.horizonsBaseUrl !== undefined) {
+    if (patch.horizonsBaseUrl === null) delete next.horizonsBaseUrl;
+    else next.horizonsBaseUrl = normalizeBaseUrl(patch.horizonsBaseUrl);
   }
   if (patch.defaultProgram !== undefined) {
     if (patch.defaultProgram === null) delete next.defaultProgram;
@@ -377,14 +394,16 @@ export async function createDaemonServer(
   const listenPort = options.port !== undefined ? options.port : initialDaemonCfg.port;
 
   const getSecretsSummary = async () => {
-    const [ari, decisionsJev, decisionsGemini, coordinator] = await Promise.all([
+    const [ari, horizons, decisionsJev, decisionsGemini, coordinator] = await Promise.all([
       loadAriCookie(options.credentialOptions),
+      loadHorizonsCookie(options.credentialOptions),
       loadDecisionApiKey("jev", options.credentialOptions),
       loadDecisionApiKey("gemini", options.credentialOptions),
       loadCoordinatorToken(options.credentialOptions),
     ]);
     return {
       ari: secretSummary(ari),
+      horizons: secretSummary(horizons),
       decisionsJev: secretSummary(decisionsJev),
       decisionsGemini: secretSummary(decisionsGemini),
       coordinator: secretSummary(coordinator),
@@ -397,6 +416,7 @@ export async function createDaemonServer(
       config,
       resolved: {
         ariBaseUrl: resolveBaseUrl(config),
+        horizonsBaseUrl: resolveHorizonsBaseUrl(config),
         decisions: resolveDecisionsConfig(config),
         runner: resolveRunnerConfig(config),
         acp: resolveAcpConfig(config),
@@ -747,6 +767,42 @@ export async function createDaemonServer(
           const res = await deleteAriCookie(options.credentialOptions);
           broadcast("config", await getConfigPayload());
           return json({ ok: true, ...res });
+        }
+
+        if (request.method === "PUT" && pathname === "/api/secrets/horizons") {
+          const bodyRes = await parseJson(request, horizonsSecretSchema);
+          if (!bodyRes.ok) return withCors(bodyRes.response, cors);
+
+          const baseUrl = bodyRes.data.baseUrl
+            ? normalizeBaseUrl(bodyRes.data.baseUrl)
+            : resolveHorizonsBaseUrl(config);
+          if (bodyRes.data.verify !== false) {
+            const adapter = new HorizonsAdapter({
+              baseUrl,
+              cookie: bodyRes.data.cookie,
+            });
+            await adapter.verifySession();
+          }
+          const saved = await saveHorizonsCookie(bodyRes.data.cookie, options.credentialOptions);
+          if (bodyRes.data.baseUrl) {
+            const nextConfig = applyConfigPatch(config, { horizonsBaseUrl: baseUrl });
+            await writeConfig(nextConfig, options.configPath);
+          }
+          broadcast("config", await getConfigPayload());
+          return json({ ok: true, backend: saved.backend, warning: saved.warning ?? null });
+        }
+
+        if (request.method === "DELETE" && pathname === "/api/secrets/horizons") {
+          const res = await deleteHorizonsCookie(options.credentialOptions);
+          broadcast("config", await getConfigPayload());
+          return json({ ok: true, ...res });
+        }
+
+        if (request.method === "POST" && pathname === "/api/learning/train") {
+          const bodyRes = await parseJson(request, LearningTrainRequestSchema);
+          if (!bodyRes.ok) return withCors(bodyRes.response, cors);
+          const job = jobs.startLearningJob(bodyRes.data);
+          return json({ ok: true, job }, 202);
         }
 
         if (request.method === "PUT" && pathname === "/api/secrets/decisions") {

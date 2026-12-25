@@ -10,6 +10,15 @@ import { sanitizeHtml } from '../src/lib/sanitize';
 import { CoordinatorService } from '../src/lib/server/coordinator';
 import { ensureSchema } from '../src/lib/server/db/init';
 import * as schema from '../src/lib/server/db/schema';
+import {
+	clearReviewerStyleProfile,
+	loadLearningContext,
+	loadProgramReviewGuide,
+	loadReviewerStyleProfile,
+	resetProgramReviewGuide,
+	saveProgramReviewGuide,
+	saveReviewerStyleProfile
+} from '../src/lib/server/learning';
 import { upsertProgramNames } from '../src/lib/server/onboarding';
 import { loadReviewerPreferences, saveReviewerPreferences } from '../src/lib/server/preferences';
 import {
@@ -367,6 +376,48 @@ describe('review service', () => {
 			expect(reloaded.rejectMessages.checkMessages['source-code']).toBe(
 				defaults.rejectMessages.checkMessages['source-code']
 			);
+		} finally {
+			sqlite.close();
+		}
+	});
+
+	test('reviewer style profiles and program review guides persist with fallback chain', () => {
+		const { sqlite, db, now } = makeTestDb();
+		try {
+			expect(loadReviewerStyleProfile(db, 'U_STYLE')).toBeNull();
+			const defaultCtx = loadLearningContext(db, 'U_STYLE', 'phantom');
+			expect(defaultCtx.reviewGuide.content).toContain('Program Review & Justification Guide');
+
+			saveProgramReviewGuide(db, '*', '# Global Custom Guide', 'U_STYLE', now);
+			expect(loadProgramReviewGuide(db, 'phantom').content).toBe('# Global Custom Guide');
+
+			saveProgramReviewGuide(db, 'phantom', '# Phantom Specific Guide', 'U_STYLE', now);
+			expect(loadProgramReviewGuide(db, 'phantom').content).toBe('# Phantom Specific Guide');
+			expect(loadProgramReviewGuide(db, 'other').content).toBe('# Global Custom Guide');
+
+			resetProgramReviewGuide(db, 'phantom');
+			expect(loadProgramReviewGuide(db, 'phantom').content).toBe('# Global Custom Guide');
+
+			saveReviewerStyleProfile(
+				db,
+				'U_STYLE',
+				{
+					overallSummary: 'Friendly and brief.',
+					mannerisms: ["Uses 'nice work!'"],
+					justificationStyle: 'Short and factual.',
+					technicalFeaturesStyle: 'Stack + core feature.',
+					makerNoteStyle: 'Warm.',
+					rejectMessageStyle: 'Constructive.',
+					examples: [],
+					updatedAt: now.toISOString()
+				},
+				now
+			);
+			const loadedProfile = loadReviewerStyleProfile(db, 'U_STYLE');
+			expect(loadedProfile?.overallSummary).toBe('Friendly and brief.');
+
+			clearReviewerStyleProfile(db, 'U_STYLE');
+			expect(loadReviewerStyleProfile(db, 'U_STYLE')).toBeNull();
 		} finally {
 			sqlite.close();
 		}

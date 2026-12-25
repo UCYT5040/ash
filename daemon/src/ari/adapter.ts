@@ -1,5 +1,6 @@
 import type {
   AriProgramQueue,
+  AriProgramReviewed,
   AriPrograms,
   AriProject,
   AriProjectMakers,
@@ -18,12 +19,14 @@ import {
 } from "./devalue";
 import {
   mapAriProgramQueue,
+  mapAriProgramReviewed,
   mapAriPrograms,
   mapAriProject,
   mapAriProjectMakers,
   mapAriProjectReadme,
   mapAriProjectTimeline,
   rawAriProgramQueueSchema,
+  rawAriProgramReviewedSchema,
   rawAriProgramsSchema,
   rawAriProjectMakersSchema,
   rawAriProjectReadmeSchema,
@@ -445,13 +448,13 @@ export class AriAdapter {
     };
   }
 
-  async getCurrentUser(): Promise<{ id: string; name?: string; email?: string } | null> {
+  async getCurrentUser(): Promise<{ id: string; name?: string; email?: string; slackId?: string } | null> {
     const res = await this.fetchDataNodes("/");
     const user = res.merged.user;
     if (!user || typeof user !== "object") {
       return null;
     }
-    const candidate = user as { id?: unknown; name?: unknown; email?: unknown };
+    const candidate = user as { id?: unknown; name?: unknown; email?: unknown; slackId?: unknown };
     if (typeof candidate.id !== "string") {
       return null;
     }
@@ -459,6 +462,7 @@ export class AriAdapter {
       id: candidate.id,
       ...(typeof candidate.name === "string" ? { name: candidate.name } : {}),
       ...(typeof candidate.email === "string" ? { email: candidate.email } : {}),
+      ...(typeof candidate.slackId === "string" ? { slackId: candidate.slackId } : {}),
     };
   }
 
@@ -499,6 +503,34 @@ export class AriAdapter {
     return this.parseWithSchema(
       rawAriProgramQueueSchema,
       mapAriProgramQueue,
+      res.merged,
+      route,
+    );
+  }
+
+  async getReviewed(
+    program: string,
+    options: {
+      page?: number;
+      decisions?: Array<"approved" | "changes" | "rejected" | "reverted">;
+    } = {},
+  ): Promise<AriProgramReviewed> {
+    const params = new URLSearchParams();
+    if (options.page !== undefined) {
+      params.set("page", String(options.page));
+    }
+    if (options.decisions && options.decisions.length > 0) {
+      for (const d of options.decisions) {
+        params.append("decision", d);
+      }
+    }
+    const qs = params.toString();
+    const route = `/p/${encodeURIComponent(program)}/reviewed${qs ? `?${qs}` : ""}`;
+    const res = await this.fetchDataNodes(route);
+    this.assertNoErrorNodes(res);
+    return this.parseWithSchema(
+      rawAriProgramReviewedSchema,
+      mapAriProgramReviewed,
       res.merged,
       route,
     );

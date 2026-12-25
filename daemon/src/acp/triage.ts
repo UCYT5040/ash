@@ -1,13 +1,15 @@
 import { randomUUID } from "node:crypto";
-import type {
-  AcpAvailableCommand,
-  AcpSession,
-  AriProject,
-  AuditBundle,
-  CheckResult,
-  DemoRecipe,
-  Recommendation,
-  TranscriptEntry,
+import {
+  DEFAULT_REVIEW_GUIDE_MARKDOWN,
+  type AcpAvailableCommand,
+  type AcpSession,
+  type AriProject,
+  type AuditBundle,
+  type CheckResult,
+  type DemoRecipe,
+  type Recommendation,
+  type ReviewerStyleProfile,
+  type TranscriptEntry,
 } from "@ash/shared";
 import { ACP_CHECK_SPECS } from "../checks/acp/specs";
 import { formatDemoRecipeForAcp } from "../runner/detect-recipe";
@@ -30,6 +32,36 @@ export interface BuildTriagePromptInput {
   runnerBackend: string | null;
   handoffTranscript?: readonly TranscriptEntry[];
   feedbackPrompt?: string;
+  reviewGuide?: string;
+  styleProfile?: ReviewerStyleProfile | null;
+}
+
+export function formatStyleProfileForPrompt(profile: ReviewerStyleProfile): string {
+  const lines: string[] = [
+    profile.overallSummary.trim(),
+  ];
+  if (profile.mannerisms.length > 0) {
+    lines.push("", "Characteristic mannerisms:");
+    for (const m of profile.mannerisms.slice(0, 12)) {
+      if (m.trim()) lines.push(`- ${m.trim()}`);
+    }
+  }
+  lines.push(
+    "",
+    `Internal justification style (\`internalNote\`): ${profile.justificationStyle.trim()}`,
+    `Technical features style (\`technicalFeatures\`): ${profile.technicalFeaturesStyle.trim()}`,
+    `Maker note style (\`draftNote\` for approvals): ${profile.makerNoteStyle.trim()}`,
+    `Reject / changes note style (\`draftNote\` for changes/rejected): ${profile.rejectMessageStyle.trim()}`,
+  );
+
+  const sampleRefs = profile.examples.slice(0, 6);
+  if (sampleRefs.length > 0) {
+    lines.push("", "Verbatim reference excerpts from this reviewer's past reviews (imitate voice/cadence, never copy facts):");
+    for (const ex of sampleRefs) {
+      lines.push(`- [${ex.kind} | ${ex.source} | ${ex.decision}] "${ex.text.replace(/\s+/g, " ").trim()}"`);
+    }
+  }
+  return lines.join("\n");
 }
 
 export function formatTranscriptHandoff(entries: readonly TranscriptEntry[], maxChars = 6000): string {
@@ -76,10 +108,24 @@ export function buildTriagePrompt(input: BuildTriagePromptInput): string {
     ...acpLines,
     "5. Call `submit_recommendation` ONCE with your final immutable recommendation:",
     "   - Recommend `approved` with a clear justification (or `changes`/`rejected` if blocking issues warrant it).",
-    "   - Provide a constructive `draftNote` for the maker (always reviewed by a human before sending).",
-    "   - Include `flagDispositions` for any failed/warning static checks or Ari flags (explain clearly; never casually dismiss Ari flags).",
-    "   - Suggest `deflateSeconds` and `deflationReason` if hours appear inflated (weighing art/assets and overall quality).",
+    "   - `internalNote`: write a realistic internal review justification satisfying every requirement in the Program Review & Justification Guide (and matching the Reviewer Writing Style Profile when provided).",
+    "   - `technicalFeatures`: write 1–2 concise sentences covering stack and notable features (matching reviewer style).",
+    "   - `draftNote`: write a warm, encouraging, constructive maker-facing note / changes / rejection message (always reviewed by a human before sending; include deflation reasoning if hours were deflated).",
+    "   - `flagDispositions`: cover any failed/warning static checks or Ari flags (explain clearly; never casually dismiss Ari flags).",
+    "   - `deflateSeconds` and `deflationReason`: suggest specific commit/lapse deflation reasoning if hours appear inflated (weighing art/assets and overall quality).",
+    "",
+    input.reviewGuide?.trim() || DEFAULT_REVIEW_GUIDE_MARKDOWN,
   ];
+
+  if (input.styleProfile) {
+    sections.push(
+      "",
+      "## Reviewer Writing Style Profile",
+      "Write `internalNote`, `technicalFeatures`, `draftNote`, and `deflationReason` in this reviewer's natural voice while still meeting every requirement of the Program Review & Justification Guide above:",
+      "",
+      formatStyleProfileForPrompt(input.styleProfile),
+    );
+  }
 
   if (handoffTranscript && handoffTranscript.length > 0) {
     sections.push(
@@ -194,6 +240,8 @@ export interface RunTriageOptions {
   timeoutMs?: number;
   remoteHandoffTranscript?: TranscriptEntry[];
   feedbackPrompt?: string;
+  reviewGuide?: string;
+  styleProfile?: ReviewerStyleProfile | null;
   deterministicRejection?: {
     recommendation: Recommendation;
     failedBlockingChecks: readonly CheckResult[];
@@ -465,6 +513,8 @@ export async function runTriage(options: RunTriageOptions): Promise<TriageResult
               runnerBackend: options.sandboxBackend,
               handoffTranscript: resumed ? undefined : handoffTranscript,
               feedbackPrompt: options.feedbackPrompt,
+              reviewGuide: options.reviewGuide,
+              styleProfile: options.styleProfile,
             });
 
     options.acpStore.appendTranscript(sessionId, "user", promptText);

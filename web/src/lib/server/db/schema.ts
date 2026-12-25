@@ -152,6 +152,19 @@ export const reviewerPreferences = sqliteTable('reviewer_preferences', {
 	updatedAt: text('updated_at').notNull()
 });
 
+export const reviewerStyleProfiles = sqliteTable('reviewer_style_profiles', {
+	reviewerId: text('reviewer_id').primaryKey(),
+	payloadJson: text('payload_json').notNull(),
+	updatedAt: text('updated_at').notNull()
+});
+
+export const programReviewGuides = sqliteTable('program_review_guides', {
+	programSlug: text('program_slug').primaryKey(),
+	content: text('content').notNull(),
+	updatedAt: text('updated_at').notNull(),
+	updatedBy: text('updated_by')
+});
+
 export const programNames = sqliteTable('program_names', {
 	programId: text('program_id').primaryKey(),
 	name: text('name').notNull(),

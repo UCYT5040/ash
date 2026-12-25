@@ -11,11 +11,13 @@ export const JEV_KEY_ENV_VAR = "TYPESAFE_API_KEY";
 export const GEMINI_KEY_ENV_VAR = "GEMINI_API_KEY";
 export const COORDINATOR_TOKEN_ENV_VAR = "ASH_COORDINATOR_TOKEN";
 export const DAEMON_TOKEN_ENV_VAR = "ASH_DAEMON_TOKEN";
+export const HORIZONS_COOKIE_ENV_VAR = "HORIZONS_COOKIE";
 
 export const SECRET_SERVICE = "ash";
 export const SECRET_ACCOUNT = "ari-cookie";
 export const COORDINATOR_TOKEN_SECRET_ACCOUNT = "coordinator-token";
 export const DAEMON_TOKEN_SECRET_ACCOUNT = "daemon-token";
+export const HORIZONS_COOKIE_SECRET_ACCOUNT = "horizons-cookie";
 
 export function decisionKeyEnvVar(provider: DecisionProvider): string {
   return provider === "jev" ? JEV_KEY_ENV_VAR : GEMINI_KEY_ENV_VAR;
@@ -27,6 +29,7 @@ export function decisionSecretAccount(provider: DecisionProvider): string {
 
 const credentialsFileSchema = z.object({
   ariCookie: z.string().min(1).optional(),
+  horizonsCookie: z.string().min(1).optional(),
   coordinatorToken: z.string().min(1).optional(),
   daemonToken: z.string().min(1).optional(),
   decisionApiKeys: z
@@ -189,6 +192,7 @@ async function readFallbackFileData(
 function isFileDataEmpty(data: CredentialsFileData): boolean {
   return (
     !data.ariCookie &&
+    !data.horizonsCookie &&
     !data.coordinatorToken &&
     !data.daemonToken &&
     !data.decisionApiKeys?.jev &&
@@ -204,6 +208,9 @@ async function writeFallbackFileData(
   const cleaned: CredentialsFileData = {};
   if (data.ariCookie) {
     cleaned.ariCookie = data.ariCookie;
+  }
+  if (data.horizonsCookie) {
+    cleaned.horizonsCookie = data.horizonsCookie;
   }
   if (data.coordinatorToken) {
     cleaned.coordinatorToken = data.coordinatorToken;
@@ -830,5 +837,142 @@ export async function ensureDaemonToken(
     created: true,
     source: saved.backend === "keychain" ? "keychain" : "file",
     ...(saved.warning ? { warning: saved.warning } : {}),
+  };
+}
+
+export function normalizeHorizonsCookie(raw: string): string {
+  const value = normalizeCookie(raw);
+  if (!value.includes("=") && !value.includes(";")) {
+    return `sessionId=${value}`;
+  }
+  return value;
+}
+
+export async function loadHorizonsCookie(
+  options: CredentialOptions = {},
+): Promise<LoadedCredential | null> {
+  const env = options.env ?? process.env;
+  const secretStore = options.secretStore ?? defaultSecretStore;
+  const platform = options.platform ?? process.platform;
+  const filePath = options.filePath ?? getCredentialsFilePath(undefined, { env, platform });
+
+  const envValue = env[HORIZONS_COOKIE_ENV_VAR];
+  if (envValue && envValue.trim().length > 0) {
+    return {
+      value: normalizeHorizonsCookie(envValue),
+      source: "env",
+      envVar: HORIZONS_COOKIE_ENV_VAR,
+    };
+  }
+
+  let keychainError: string | undefined;
+  try {
+    const stored = await secretStore.get({
+      service: SECRET_SERVICE,
+      name: HORIZONS_COOKIE_SECRET_ACCOUNT,
+    });
+    if (stored && stored.trim().length > 0) {
+      return {
+        value: normalizeHorizonsCookie(stored),
+        source: "keychain",
+      };
+    }
+  } catch (err) {
+    keychainError = errorMessage(err);
+  }
+
+  const fileData = await readFallbackFileData(filePath, platform);
+  if (fileData?.data.horizonsCookie) {
+    return {
+      value: normalizeHorizonsCookie(fileData.data.horizonsCookie),
+      source: "file",
+      filePath,
+      fileMode: fileData.mode,
+      keychainError,
+    };
+  }
+
+  return null;
+}
+
+export async function saveHorizonsCookie(
+  rawCookie: string,
+  options: CredentialOptions = {},
+): Promise<SaveCredentialResult> {
+  const env = options.env ?? process.env;
+  const secretStore = options.secretStore ?? defaultSecretStore;
+  const platform = options.platform ?? process.platform;
+  const filePath = options.filePath ?? getCredentialsFilePath(undefined, { env, platform });
+  const cookie = normalizeHorizonsCookie(rawCookie);
+
+  try {
+    await secretStore.set({
+      service: SECRET_SERVICE,
+      name: HORIZONS_COOKIE_SECRET_ACCOUNT,
+      value: cookie,
+    });
+    await updateFallbackFile(filePath, platform, (data) => {
+      if (!data.horizonsCookie) return false;
+      delete data.horizonsCookie;
+      return true;
+    }).catch(() => {});
+    return { backend: "keychain" };
+  } catch (err) {
+    const reason = errorMessage(err);
+    await updateFallbackFile(filePath, platform, (data) => {
+      data.horizonsCookie = cookie;
+      return true;
+    });
+    return {
+      backend: "file",
+      filePath,
+      warning: `OS secret store unavailable (${reason}); saved Horizons cookie to ${filePath} with mode 0600.`,
+    };
+  }
+}
+
+export async function deleteHorizonsCookie(
+  options: CredentialOptions = {},
+): Promise<DeleteCredentialResult> {
+  const env = options.env ?? process.env;
+  const secretStore = options.secretStore ?? defaultSecretStore;
+  const platform = options.platform ?? process.platform;
+  const filePath = options.filePath ?? getCredentialsFilePath(undefined, { env, platform });
+
+  const warnings: string[] = [];
+  let deletedFromKeychain = false;
+  let deletedFromFile = false;
+
+  try {
+    deletedFromKeychain = await secretStore.delete({
+      service: SECRET_SERVICE,
+      name: HORIZONS_COOKIE_SECRET_ACCOUNT,
+    });
+  } catch (err) {
+    warnings.push(`Could not clear OS secret store: ${errorMessage(err)}`);
+  }
+
+  try {
+    deletedFromFile = await updateFallbackFile(filePath, platform, (data) => {
+      if (!data.horizonsCookie) return false;
+      delete data.horizonsCookie;
+      return true;
+    });
+  } catch (err) {
+    warnings.push(`Could not update credentials file at ${filePath}: ${errorMessage(err)}`);
+  }
+
+  const envStillSet = Boolean(env[HORIZONS_COOKIE_ENV_VAR]?.trim());
+  if (envStillSet) {
+    warnings.push(
+      `${HORIZONS_COOKIE_ENV_VAR} is still set in your environment and will continue to be used.`,
+    );
+  }
+
+  return {
+    deletedFromKeychain,
+    deletedFromFile,
+    envStillSet,
+    warnings,
   };
 }

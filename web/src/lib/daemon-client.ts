@@ -8,6 +8,7 @@ import type {
 	CheckEvidence,
 	DemoRecipe,
 	DemoState,
+	LearningTrainRequest,
 	Recommendation,
 	TranscriptEntry
 } from '@ash/shared';
@@ -75,6 +76,7 @@ export interface DaemonConfigResponse {
 	};
 	resolved: {
 		ariBaseUrl: string;
+		horizonsBaseUrl?: string;
 		decisions: { provider: 'jev' | 'gemini'; endpoint: string; model: string } | null;
 		runner: {
 			backend: 'auto' | 'podman' | 'docker' | 'bottles' | 'host';
@@ -98,6 +100,7 @@ export interface DaemonConfigResponse {
 	};
 	secrets: {
 		ari: SecretStatusSummary;
+		horizons?: SecretStatusSummary;
 		decisionsJev: SecretStatusSummary;
 		decisionsGemini: SecretStatusSummary;
 		coordinator: SecretStatusSummary;
@@ -320,6 +323,40 @@ export function saveAriSecret(
 	});
 }
 
+export function saveHorizonsSecret(
+	baseUrl: string,
+	token: string,
+	body: { cookie: string; baseUrl?: string; verify?: boolean }
+): Promise<{ ok: true; backend: 'keychain' | 'file'; warning: string | null }> {
+	return daemonFetch(baseUrl, '/api/secrets/horizons', {
+		method: 'PUT',
+		token,
+		body
+	});
+}
+
+export function deleteHorizonsSecret(
+	baseUrl: string,
+	token: string
+): Promise<{ ok: true }> {
+	return daemonFetch(baseUrl, '/api/secrets/horizons', {
+		method: 'DELETE',
+		token
+	});
+}
+
+export function startLearningJob(
+	baseUrl: string,
+	token: string,
+	body: LearningTrainRequest
+): Promise<{ ok: true; job: DaemonJobSummary }> {
+	return daemonFetch<{ ok: true; job: DaemonJobSummary }>(baseUrl, '/api/learning/train', {
+		method: 'POST',
+		token,
+		body
+	});
+}
+
 export function getAriPrograms(baseUrl: string, token: string): Promise<AriProgramsResponse> {
 	return daemonFetch<AriProgramsResponse>(baseUrl, '/api/ari/programs', { token });
 }
@@ -374,7 +411,7 @@ export interface AriQueueResponse {
 
 export interface DaemonJobSummary {
 	id: string;
-	kind: 'check' | 'triage' | 'chat';
+	kind: 'check' | 'triage' | 'chat' | 'learn';
 	source: 'manual' | 'background';
 	programSlug: string;
 	projectId: string;

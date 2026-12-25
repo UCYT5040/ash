@@ -3,16 +3,20 @@ import {
   AcpSessionSchema,
   AuditBundleSchema,
   DaemonLeaseSchema,
+  DEFAULT_REVIEW_GUIDE_MARKDOWN,
   defaultRejectMessagesConfig,
   DemoRecipeSchema,
   DemoStateSchema,
   formatRejectionMessage,
   HumanReviewSchema,
+  LearningContextSchema,
   LeaseAcquireResponseSchema,
+  ProgramReviewGuideSchema,
   ProjectAssignmentSchema,
   RecommendationSchema,
   resolveRejectMessagesConfig,
   ReviewerClaimSchema,
+  ReviewerStyleProfileSchema,
   SseEventSchema,
   TranscriptEntrySchema,
 } from "../src";
@@ -227,5 +231,61 @@ describe("@ash/shared contracts", () => {
         ],
       }),
     ).toBe("Hey there,\n- Add a clear README.\n- Custom blocker summary.");
+  });
+
+  test("learning schemas and DEFAULT_REVIEW_GUIDE_MARKDOWN cover required justification elements", () => {
+    expect(DEFAULT_REVIEW_GUIDE_MARKDOWN).toContain("What is the project?");
+    expect(DEFAULT_REVIEW_GUIDE_MARKDOWN).toContain("Does it work?");
+    expect(DEFAULT_REVIEW_GUIDE_MARKDOWN).toContain("Commits & tracked time");
+    expect(DEFAULT_REVIEW_GUIDE_MARKDOWN).toContain("AI usage");
+    expect(DEFAULT_REVIEW_GUIDE_MARKDOWN).toContain("README");
+    expect(DEFAULT_REVIEW_GUIDE_MARKDOWN).toContain("Prior projects");
+    expect(DEFAULT_REVIEW_GUIDE_MARKDOWN).toContain("all hours were approved");
+    expect(DEFAULT_REVIEW_GUIDE_MARKDOWN).toContain("Technical Features");
+    expect(DEFAULT_REVIEW_GUIDE_MARKDOWN).toContain("Deflation Reasoning");
+
+    const guide = ProgramReviewGuideSchema.parse({
+      programSlug: "phantom",
+      content: DEFAULT_REVIEW_GUIDE_MARKDOWN,
+      updatedAt: NOW,
+      updatedBy: "U_ME",
+    });
+
+    const profile = ReviewerStyleProfileSchema.parse({
+      overallSummary: "Concise, warm, and direct.",
+      mannerisms: ["Starts maker notes with 'Hey!'"],
+      justificationStyle: "Bullet-free 3-5 sentences ending with approved hours.",
+      technicalFeaturesStyle: "Short stack summary (Ari only).",
+      makerNoteStyle: "Encouraging and casual.",
+      rejectMessageStyle: "Clear bulleted fixes with a kind closing.",
+      examples: [
+        {
+          id: "ex_1",
+          kind: "makerNote",
+          source: "horizons",
+          decision: "approved",
+          projectTitle: "Sample",
+          text: "Hey! Great project, works smoothly.",
+        },
+      ],
+      stats: {
+        ariCount: 0,
+        horizonsCount: 1,
+        totalCount: 1,
+        approvedCount: 1,
+        changesCount: 0,
+        rejectedCount: 0,
+      },
+      sourcesUsed: ["horizons"],
+      sampledAt: NOW,
+      updatedAt: NOW,
+    });
+
+    const ctx = LearningContextSchema.parse({
+      programSlug: "phantom",
+      reviewGuide: guide,
+      styleProfile: profile,
+    });
+    expect(ctx.styleProfile?.examples).toHaveLength(1);
   });
 });

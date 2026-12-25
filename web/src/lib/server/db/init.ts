@@ -124,6 +124,19 @@ const SCHEMA_SQL = `
     updated_at TEXT NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS reviewer_style_profiles (
+    reviewer_id TEXT PRIMARY KEY,
+    payload_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS program_review_guides (
+    program_slug TEXT PRIMARY KEY,
+    content TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    updated_by TEXT
+  );
+
   CREATE TABLE IF NOT EXISTS program_names (
     program_id TEXT PRIMARY KEY,
     name TEXT NOT NULL,

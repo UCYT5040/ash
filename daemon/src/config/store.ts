@@ -1,7 +1,11 @@
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
-import { DEFAULT_DAEMON_PORT, RejectMessagesConfigSchema } from "@ash/shared";
+import {
+  DEFAULT_DAEMON_PORT,
+  DEFAULT_HORIZONS_BASE_URL,
+  RejectMessagesConfigSchema,
+} from "@ash/shared";
 import { z } from "zod";
 import { getConfigPath } from "./paths";
 
@@ -125,6 +129,7 @@ export interface ResolvedDaemonConfig {
 
 export const configSchema = z.object({
   ariBaseUrl: httpUrlSchema.optional(),
+  horizonsBaseUrl: httpUrlSchema.optional(),
   defaultProgram: z.string().min(1).optional(),
   decisions: decisionsConfigSchema.optional(),
   runner: runnerConfigSchema.optional(),
@@ -320,4 +325,15 @@ export function resolveDaemonConfig(config: AshConfig): ResolvedDaemonConfig {
     enrolledPrograms: [...new Set((config.daemon?.enrolledPrograms ?? []).map((p) => p.trim()).filter(Boolean))],
     backgroundTriageConcurrency: config.daemon?.backgroundTriageConcurrency ?? 0,
   };
+}
+
+export function resolveHorizonsBaseUrl(
+  config: AshConfig,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const candidate =
+    env.HORIZONS_BASE_URL?.trim() ||
+    config.horizonsBaseUrl?.trim() ||
+    DEFAULT_HORIZONS_BASE_URL;
+  return normalizeBaseUrl(candidate);
 }
