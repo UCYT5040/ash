@@ -228,6 +228,8 @@ export function createAshMcpServer(deps: AshMcpServerDeps): McpServer {
         browserScripts: scripts,
         repoAvailable: Boolean(deps.repo),
         commandRunnerBackend: deps.runner?.backend ?? null,
+        sandboxNote:
+          'When sandboxed (podman/docker), ASH selects a container image from recipe.image, demoUrl, startCmd/installCmd, or repo files (default fallback is bare debian:bookworm-slim with no python/node/bun). Specify `image` explicitly via set_demo_recipe when needed; installCmd and buildCmd are chained before startCmd on demo launch. Use launchMode="gui" for windowed apps (Pygame, Tkinter, Raylib, etc.) so Wayland/X11 display sockets are forwarded.',
       };
 
       recordTool(
@@ -466,10 +468,24 @@ export function createAshMcpServer(deps: AshMcpServerDeps): McpServer {
     {
       kind: z.enum(["live-url", "local", "other"]),
       confidence: demoRecipeConfidenceSchema.optional(),
-      launchMode: demoLaunchModeSchema.optional(),
+      launchMode: demoLaunchModeSchema
+        .optional()
+        .describe(
+          'Use "gui" for windowed/desktop apps (Pygame, Tkinter, Raylib, Godot, Qt, etc.) so ASH forwards Wayland/X11 display sockets into the sandbox; use "terminal" for CLI/TUI apps.',
+        ),
       url: z.string().url().optional(),
       cwd: z.string().optional(),
-      installCmd: z.string().optional(),
+      image: z
+        .string()
+        .min(1)
+        .optional()
+        .describe(
+          "Optional container image when running sandboxed (e.g. python:3.12-slim, node:22-slim, oven/bun:latest, rust:1-slim, golang:1.24). Set this if the default debian:bookworm-slim lacks the runtime.",
+        ),
+      installCmd: z
+        .string()
+        .optional()
+        .describe("Optional install step run before buildCmd/startCmd on demo launch."),
       buildCmd: z.string().optional(),
       startCmd: z.string().optional(),
       stopCmd: z.string().optional(),

@@ -81,6 +81,8 @@ export interface StartDemoOptions {
   launchMode: DemoLaunchMode;
   url?: string;
   command?: string;
+  installCmd?: string;
+  buildCmd?: string;
   cwd?: string;
   runner?: CommandRunner;
   image?: string;
@@ -233,6 +235,18 @@ export class DemoLauncher {
     let effectiveCommand: string | null = options.command.trim();
     let note: string | undefined;
 
+    const chainSetupCommands = (mainCmd: string): string => {
+      const steps: string[] = [];
+      for (const setup of [options.installCmd, options.buildCmd]) {
+        const trimmed = setup?.trim();
+        if (trimmed && !mainCmd.includes(trimmed)) {
+          steps.push(trimmed);
+        }
+      }
+      steps.push(mainCmd);
+      return steps.join(" && ");
+    };
+
     if (options.launchMode === "terminal" && options.isCli) {
       const probe: CliFlagProbe | undefined =
         options.clipboardOnly || options.needsSudo
@@ -310,8 +324,9 @@ export class DemoLauncher {
         return { record, note };
       }
 
+      const finalCommand = chainSetupCommands(effectiveCommand);
       const interactive = await runner.buildInteractiveCommand({
-        command: effectiveCommand,
+        command: finalCommand,
         cwd: options.cwd,
         image: options.image,
         demoUrl: options.url,
@@ -357,10 +372,11 @@ export class DemoLauncher {
 
     // GUI launch
     const interactive = await runner.buildInteractiveCommand({
-      command: effectiveCommand!,
+      command: chainSetupCommands(effectiveCommand!),
       cwd: options.cwd,
       image: options.image,
       demoUrl: options.url,
+      gui: true,
       network: options.network,
       ports: options.ports,
     });

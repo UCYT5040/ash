@@ -160,6 +160,7 @@ const demoStartSchema = z.object({
   url: z.string().url().optional(),
   command: z.string().min(1).optional(),
   cwd: z.string().min(1).optional(),
+  image: z.string().min(1).optional(),
   port: z.number().int().min(1).max(65535).optional(),
   sandbox: runnerBackendSchema.optional(),
   bottleName: z.string().min(1).optional(),
@@ -966,6 +967,9 @@ export async function createDaemonServer(
           let port = data.port;
           let launchMode = data.launchMode;
           let cwd = data.cwd?.trim() || undefined;
+          let image = data.image?.trim() || undefined;
+          let installCmd: string | undefined;
+          let buildCmd: string | undefined;
           let fetchedProject: Awaited<ReturnType<AriAdapter["getProject"]>> | null = null;
 
           const loadProject = async () => {
@@ -1007,6 +1011,11 @@ export async function createDaemonServer(
               if (!cwd && recipe.cwd?.trim()) {
                 cwd = recipe.cwd.trim();
               }
+              if (!image && recipe.image?.trim()) {
+                image = recipe.image.trim();
+              }
+              installCmd = recipe.installCmd?.trim() || undefined;
+              buildCmd = recipe.buildCmd?.trim() || undefined;
               launchMode =
                 recipe.launchMode ?? (demoUrl ? "browser" : cmd ? "terminal" : "none");
             } else {
@@ -1059,9 +1068,12 @@ export async function createDaemonServer(
               launchMode,
               url: demoUrl,
               command: cmd,
+              installCmd,
+              buildCmd,
               cwd,
+              image,
               runner,
-              network: data.network,
+              network: data.network ?? (installCmd ? "bridge" : undefined),
               ports: port ? [port] : undefined,
               isCli: data.isCli,
               clipboardOnly: data.clipboardOnly,
