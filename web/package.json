@@ -27,7 +27,8 @@
 		"token:revoke": "bun scripts/token.ts revoke"
 	},
 	"dependencies": {
-		"@ash/shared": "workspace:*"
+		"@ash/shared": "workspace:*",
+		"better-auth": "^1.7.32"
 	},
 	"devDependencies": {
 		"@eslint/js": "^10.0.1",
