@@ -6,6 +6,7 @@
 		CheckSquare,
 		ExternalLink,
 		FileSearch,
+		LayoutDashboard,
 		LoaderCircle,
 		MessageSquare,
 		Play,
@@ -36,6 +37,13 @@
 	);
 	const claim = $derived(data.snapshot.assignment.reviewerClaim);
 	const claimedByMe = $derived(claim?.reviewerId === data.reviewerId);
+	const lease = $derived(data.snapshot.assignment.daemonLease);
+	const leaseByOther = $derived(
+		Boolean(lease && lease.reviewerId !== data.reviewerId && lease.status !== 'released' && lease.status !== 'expired')
+	);
+	const leaseActiveByOther = $derived(
+		Boolean(leaseByOther && lease?.status === 'running')
+	);
 
 	const issueCount = $derived.by(() => {
 		const checkIssues = (effectiveAudit?.checks ?? []).filter(
@@ -73,6 +81,13 @@
 	);
 
 	const navItems = $derived([
+		{
+			label: 'Overview',
+			href: `${basePath}/overview`,
+			icon: LayoutDashboard,
+			badge: null as string | null,
+			dot: null as string | null
+		},
 		{
 			label: 'Checks',
 			href: `${basePath}/checks`,
@@ -246,7 +261,34 @@
 								Release
 							</button>
 						</form>
+					{:else}
+						<form method="POST" action="{basePath}?/takeoverTriage" use:enhance>
+							<input type="hidden" name="daemonId" value={review.daemon?.daemonId ?? ''} />
+							<button
+								type="submit"
+								class="text-primary-500 hover:underline underline-offset-2"
+							>
+								Take over
+							</button>
+						</form>
 					{/if}
+				</div>
+			{/if}
+
+			{#if leaseByOther && lease}
+				<div class="flex items-center justify-between gap-2 text-[11px]">
+					<span class="text-warning-500 truncate">
+						{leaseActiveByOther ? 'Triaging' : 'Triaged'} by {data.leaseOwnerName ?? lease.reviewerId}
+					</span>
+					<form method="POST" action="{basePath}?/takeoverTriage" use:enhance>
+						<input type="hidden" name="daemonId" value={review.daemon?.daemonId ?? ''} />
+						<button
+							type="submit"
+							class="text-primary-500 hover:underline underline-offset-2"
+						>
+							Transfer
+						</button>
+					</form>
 				</div>
 			{/if}
 		</div>

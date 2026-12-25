@@ -17,7 +17,7 @@ import {
 export const load: PageServerLoad = ({ params }) => {
 	throw redirect(
 		302,
-		`/review/${encodeURIComponent(params.program)}/${encodeURIComponent(params.id)}/checks`
+		`/review/${encodeURIComponent(params.program)}/${encodeURIComponent(params.id)}/overview`
 	);
 };
 
@@ -54,6 +54,57 @@ export const actions: Actions = {
 			programSlug: params.program,
 			projectId: params.id
 		});
+		return { ok: true };
+	},
+	takeoverTriage: async ({ locals, params, request }) => {
+		const { reviewerId } = await requireAuthenticatedReviewer(locals, request);
+		const formData = await request.formData();
+		const targetDaemonId = String(formData.get('daemonId') ?? '').trim();
+		const db = await getDb();
+		const coordinator = new CoordinatorService(db);
+
+		coordinator.claimProject(
+			{
+				reviewerId,
+				programSlug: params.program,
+				projectId: params.id
+			},
+			new Date(),
+			true
+		);
+		logActivity(db, {
+			reviewerId,
+			action: 'claim.taken_over',
+			targetType: 'reviewer_claim',
+			targetId: `${params.program}/${params.id}`,
+			programSlug: params.program,
+			projectId: params.id
+		});
+
+		const snap = coordinator.getProjectSnapshot(params.program, params.id);
+		if (snap.assignment.daemonLease && targetDaemonId) {
+			coordinator.transferLease(
+				params.program,
+				params.id,
+				{
+					targetDaemonId,
+					targetReviewerId: reviewerId,
+					force: true,
+					reason: 'Reviewer took over triage from dashboard'
+				},
+				reviewerId
+			);
+			logActivity(db, {
+				reviewerId,
+				action: 'lease.transferred',
+				targetType: 'daemon_lease',
+				targetId: `${params.program}/${params.id}`,
+				programSlug: params.program,
+				projectId: params.id,
+				details: { targetDaemonId }
+			});
+		}
+
 		return { ok: true };
 	},
 	clearCache: async ({ locals, params, request }) => {

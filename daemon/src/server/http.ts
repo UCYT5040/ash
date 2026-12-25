@@ -17,6 +17,7 @@ import { ensureRepoCloned } from "../checks/repo";
 import { collectDoctorReport } from "../cli/commands/doctor";
 import { createCliContext } from "../cli/context";
 import {
+  CredentialError,
   deleteAriCookie,
   deleteCoordinatorToken,
   deleteDecisionApiKey,
@@ -25,6 +26,8 @@ import {
   loadCoordinatorToken,
   loadDecisionApiKey,
   loadHorizonsCookie,
+  normalizeCookie,
+  normalizeHorizonsCookie,
   saveAriCookie,
   saveCoordinatorToken,
   saveDecisionApiKey,
@@ -804,14 +807,24 @@ export async function createDaemonServer(
           const bodyRes = await parseJson(request, ariSecretSchema);
           if (!bodyRes.ok) return withCors(bodyRes.response, cors);
 
+          let normalizedCookie: string;
+          try {
+            normalizedCookie = normalizeCookie(bodyRes.data.cookie);
+          } catch (err) {
+            return json(
+              { error: err instanceof CredentialError ? err.message : "Invalid Ari cookie." },
+              400,
+            );
+          }
+
           if (bodyRes.data.verify !== false) {
             const adapter = new AriAdapter({
               baseUrl: resolveBaseUrl(config),
-              cookie: bodyRes.data.cookie,
+              cookie: normalizedCookie,
             });
             await adapter.verifySession();
           }
-          const saved = await saveAriCookie(bodyRes.data.cookie, options.credentialOptions);
+          const saved = await saveAriCookie(normalizedCookie, options.credentialOptions);
           broadcast("config", await getConfigPayload());
           return json({ ok: true, backend: saved.backend, warning: saved.warning ?? null });
         }
@@ -826,17 +839,27 @@ export async function createDaemonServer(
           const bodyRes = await parseJson(request, horizonsSecretSchema);
           if (!bodyRes.ok) return withCors(bodyRes.response, cors);
 
+          let normalizedCookie: string;
+          try {
+            normalizedCookie = normalizeHorizonsCookie(bodyRes.data.cookie);
+          } catch (err) {
+            return json(
+              { error: err instanceof CredentialError ? err.message : "Invalid Horizons cookie." },
+              400,
+            );
+          }
+
           const baseUrl = bodyRes.data.baseUrl
             ? normalizeBaseUrl(bodyRes.data.baseUrl)
             : resolveHorizonsBaseUrl(config);
           if (bodyRes.data.verify !== false) {
             const adapter = new HorizonsAdapter({
               baseUrl,
-              cookie: bodyRes.data.cookie,
+              cookie: normalizedCookie,
             });
             await adapter.verifySession();
           }
-          const saved = await saveHorizonsCookie(bodyRes.data.cookie, options.credentialOptions);
+          const saved = await saveHorizonsCookie(normalizedCookie, options.credentialOptions);
           if (bodyRes.data.baseUrl) {
             const nextConfig = applyConfigPatch(config, { horizonsBaseUrl: baseUrl });
             await writeConfig(nextConfig, options.configPath);
@@ -984,43 +1007,39 @@ export async function createDaemonServer(
             return fetchedProject;
           };
 
-          if (!launchMode && !demoUrl && !cmd) {
-            const acpStore = createSqliteAcpStore();
-            const auditStore = createSqliteAuditStore();
-            let recipe = null;
-            try {
-              recipe =
-                acpStore.getDemoRecipe(data.programSlug, data.projectId) ??
-                auditStore.getLatest(data.programSlug, data.projectId, { includePartial: true })
-                  ?.bundle.demoRecipe ??
-                null;
-            } finally {
-              acpStore.close();
-              auditStore.close();
+          const acpStore = createSqliteAcpStore();
+          const auditStore = createSqliteAuditStore();
+          let recipe = null;
+          try {
+            recipe =
+              acpStore.getDemoRecipe(data.programSlug, data.projectId) ??
+              auditStore.getLatest(data.programSlug, data.projectId, { includePartial: true })
+                ?.bundle.demoRecipe ??
+              null;
+          } finally {
+            acpStore.close();
+            auditStore.close();
+          }
+          if (!recipe && !launchMode && !demoUrl && !cmd) {
+            const project = await loadProject();
+            if (project) {
+              recipe = await detectDemoRecipe({ project });
             }
-            if (!recipe) {
-              const project = await loadProject();
-              if (project) {
-                recipe = await detectDemoRecipe({ project });
-              }
+          }
+          if (recipe) {
+            demoUrl = demoUrl ?? recipe.url;
+            cmd = cmd ?? recipe.startCmd;
+            port = port ?? recipe.port;
+            if (!cwd && recipe.cwd?.trim()) {
+              cwd = recipe.cwd.trim();
             }
-            if (recipe) {
-              demoUrl = recipe.url;
-              cmd = recipe.startCmd;
-              port = recipe.port;
-              if (!cwd && recipe.cwd?.trim()) {
-                cwd = recipe.cwd.trim();
-              }
-              if (!image && recipe.image?.trim()) {
-                image = recipe.image.trim();
-              }
-              installCmd = recipe.installCmd?.trim() || undefined;
-              buildCmd = recipe.buildCmd?.trim() || undefined;
-              launchMode =
-                recipe.launchMode ?? (demoUrl ? "browser" : cmd ? "terminal" : "none");
-            } else {
-              launchMode = "none";
+            if (!image && recipe.image?.trim()) {
+              image = recipe.image.trim();
             }
+            installCmd = recipe.installCmd?.trim() || undefined;
+            buildCmd = recipe.buildCmd?.trim() || undefined;
+            launchMode =
+              launchMode ?? recipe.launchMode ?? (demoUrl ? "browser" : cmd ? "terminal" : "none");
           }
           launchMode = launchMode ?? (demoUrl ? "browser" : cmd ? "terminal" : "none");
 
@@ -1061,7 +1080,35 @@ export async function createDaemonServer(
               launchMode === "browser"
                 ? scriptStore.list(data.programSlug, data.projectId)
                 : [];
-            const launcher = new DemoLauncher(demoStore);
+            const launcher = new DemoLauncher(demoStore, {
+              onProcessExit: ({ programSlug, projectId, pid, exitCode, stdoutTail, stderrTail }) => {
+                const bgStore = createSqliteDemoStore();
+                try {
+                  const current = bgStore.get(programSlug, projectId);
+                  if (!current || current.pid !== pid || current.state.status !== "running") {
+                    return;
+                  }
+                  const detail = stderrTail || stdoutTail;
+                  const updated = {
+                    ...current,
+                    pid: null,
+                    containerName: null,
+                    state: {
+                      ...current.state,
+                      status: (exitCode === 0 ? "stopped" : "error") as "stopped" | "error",
+                      stoppedAt: new Date().toISOString(),
+                      ...(exitCode !== 0
+                        ? { error: detail || `Demo exited with code ${exitCode}.` }
+                        : {}),
+                    },
+                  };
+                  bgStore.upsert(updated);
+                  broadcast("demo", updated);
+                } finally {
+                  bgStore.close();
+                }
+              },
+            });
             const result = await launcher.startDemo({
               programSlug: data.programSlug,
               projectId: data.projectId,
@@ -1098,7 +1145,35 @@ export async function createDaemonServer(
 
           const demoStore = createSqliteDemoStore();
           try {
-            const launcher = new DemoLauncher(demoStore);
+            const launcher = new DemoLauncher(demoStore, {
+              onProcessExit: ({ programSlug, projectId, pid, exitCode, stdoutTail, stderrTail }) => {
+                const bgStore = createSqliteDemoStore();
+                try {
+                  const current = bgStore.get(programSlug, projectId);
+                  if (!current || current.pid !== pid || current.state.status !== "running") {
+                    return;
+                  }
+                  const detail = stderrTail || stdoutTail;
+                  const updated = {
+                    ...current,
+                    pid: null,
+                    containerName: null,
+                    state: {
+                      ...current.state,
+                      status: (exitCode === 0 ? "stopped" : "error") as "stopped" | "error",
+                      stoppedAt: new Date().toISOString(),
+                      ...(exitCode !== 0
+                        ? { error: detail || `Demo exited with code ${exitCode}.` }
+                        : {}),
+                    },
+                  };
+                  bgStore.upsert(updated);
+                  broadcast("demo", updated);
+                } finally {
+                  bgStore.close();
+                }
+              },
+            });
             const stopped = await launcher.stopDemo(
               bodyRes.data.programSlug,
               bodyRes.data.projectId,

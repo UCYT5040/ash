@@ -811,6 +811,27 @@ describe("learning/analyzer & triage prompt injection", () => {
       expect(recParsed.recommendation.deflationReason).toBe(
         "1h was deflated by Fraud Squad after inspecting the fraud details. Their reason: a bit off",
       );
+
+      // Rejections/changes must drop custom ACP deflations and keep Ari defaults only.
+      const rejRes = await cutClient.callTool({
+        name: "submit_recommendation",
+        arguments: {
+          decision: "rejected",
+          summary: "Rejected project",
+          draftNote: "Sorry!",
+          deflateSeconds: 9999,
+          deflationReason: "custom ACP deflation should be ignored",
+          demoExpectation: "broken",
+          flagDispositions: [],
+        },
+      });
+      const rejParsed = JSON.parse(
+        (rejRes.content as Array<{ type: string; text?: string }>)[0]?.text ?? "{}",
+      ) as { recommendation: { deflateSeconds?: number; deflationReason?: string } };
+      expect(rejParsed.recommendation.deflateSeconds).toBeUndefined();
+      expect(rejParsed.recommendation.deflationReason).toBe(
+        "1h was deflated by Fraud Squad after inspecting the fraud details. Their reason: a bit off",
+      );
     } finally {
       await cutClient.close();
       await mcpServerCut.close();

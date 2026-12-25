@@ -498,7 +498,11 @@ export class CoordinatorService {
 		return outcome;
 	}
 
-	claimProject(input: ReviewerClaimRequest, now: Date = new Date()): ReviewerClaimResponse {
+	claimProject(
+		input: ReviewerClaimRequest,
+		now: Date = new Date(),
+		force = false
+	): ReviewerClaimResponse {
 		const nowIso = now.toISOString();
 
 		const outcome = this.db.transaction((): ReviewerClaimResponse => {
@@ -517,7 +521,7 @@ export class CoordinatorService {
 				const existing = rowToClaim(row);
 				const expMs = existing.expiresAt ? Date.parse(existing.expiresAt) : Infinity;
 				const expired = Number.isFinite(expMs) && expMs <= now.getTime();
-				if (!expired && existing.reviewerId !== input.reviewerId) {
+				if (!force && !expired && existing.reviewerId !== input.reviewerId) {
 					return {
 						claimed: false,
 						claim: existing,

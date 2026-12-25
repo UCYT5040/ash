@@ -104,11 +104,24 @@ export interface StartDemoResult {
   note?: string;
 }
 
+export interface DemoLauncherOptions {
+  onProcessExit?: (event: {
+    programSlug: string;
+    projectId: string;
+    pid: number | null;
+    exitCode: number;
+    stdoutTail: string;
+    stderrTail: string;
+  }) => void;
+}
+
 export class DemoLauncher {
   private readonly store: DemoStore;
+  private readonly onProcessExit?: DemoLauncherOptions["onProcessExit"];
 
-  constructor(store: DemoStore) {
+  constructor(store: DemoStore, options: DemoLauncherOptions = {}) {
     this.store = store;
+    this.onProcessExit = options.onProcessExit;
   }
 
   async startDemo(options: StartDemoOptions): Promise<StartDemoResult> {
@@ -383,10 +396,9 @@ export class DemoLauncher {
     const proc = Bun.spawn(interactive.command, {
       cwd: interactive.cwd,
       stdin: "ignore",
-      stdout: "ignore",
-      stderr: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
     });
-    proc.unref();
 
     const state: DemoState = {
       projectId: options.projectId,
@@ -407,6 +419,49 @@ export class DemoLauncher {
       state,
     };
     this.store.upsert(record);
+
+    if (this.onProcessExit) {
+      const readTail = async (stream: ReadableStream<Uint8Array> | null): Promise<string> => {
+        if (!stream) return "";
+        const reader = stream.getReader();
+        const decoder = new TextDecoder();
+        let buf = "";
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (!value) continue;
+            buf += decoder.decode(value, { stream: true });
+            if (buf.length > 4096) buf = buf.slice(-4096);
+          }
+          buf += decoder.decode();
+        } catch {
+          // ignore read error on exit
+        }
+        return buf.trim().slice(-1500);
+      };
+      const stdoutPromise = readTail(proc.stdout as ReadableStream<Uint8Array> | null);
+      const stderrPromise = readTail(proc.stderr as ReadableStream<Uint8Array> | null);
+      const onExit = this.onProcessExit;
+      void proc.exited
+        .then(async (exitCode) => {
+          const [stdoutTail, stderrTail] = await Promise.all([stdoutPromise, stderrPromise]);
+          onExit({
+            programSlug: options.programSlug,
+            projectId: options.projectId,
+            pid: record.pid,
+            exitCode,
+            stdoutTail,
+            stderrTail,
+          });
+        })
+        .catch(() => {
+          // ignore watcher errors
+        });
+    } else {
+      proc.unref();
+    }
+
     return { record, note: `Launched GUI demo (${runner.backend}).` };
   }
 

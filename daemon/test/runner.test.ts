@@ -5,7 +5,9 @@ import path from "node:path";
 import { DEFAULT_BINARY_IMAGE } from "../src/config/store";
 import {
   buildContainerRunArgs,
+  buildGuiContainerfile,
   createScratchCopy,
+  guiImageTag,
   selectContainerImage,
 } from "../src/runner/container";
 import { HostCommandRunner } from "../src/runner/host";
@@ -113,6 +115,7 @@ describe("runner/container", () => {
     expect(args).toContain("XAUTHORITY=/tmp/.Xauthority");
     expect(args).toContain("--device");
     expect(args).toContain("/dev/dri");
+    expect(args).toContain("LIBGL_ALWAYS_SOFTWARE=1");
     expect(args).toContain("/run/user/1000/pulse/native:/tmp/pulse-native:ro");
     expect(args).toContain("PULSE_SERVER=unix:/tmp/pulse-native");
 
@@ -142,6 +145,21 @@ describe("runner/container", () => {
     });
     expect(dummyAudioArgs).not.toContain("--security-opt=label=disable");
     expect(dummyAudioArgs).toContain("SDL_AUDIODRIVER=dummy");
+  });
+
+  test("guiImageTag and buildGuiContainerfile produce deterministic derived GUI image definitions", () => {
+    const tag1 = guiImageTag("python:3.12-slim");
+    const tag2 = guiImageTag("python:3.12-slim");
+    const tagOther = guiImageTag("node:22-slim");
+    expect(tag1).toBe(tag2);
+    expect(tag1).not.toBe(tagOther);
+    expect(tag1).toMatch(/^localhost\/ash-gui:/);
+
+    const file = buildGuiContainerfile("python:3.12-slim");
+    expect(file).toContain("FROM python:3.12-slim");
+    expect(file).toContain("libwayland-client0");
+    expect(file).toContain("libx11-6");
+    expect(file).toContain("libasound2t64");
   });
 
   test("buildContainerRunArgs applies hardening flags, loopback ports, and keep-id for podman", () => {

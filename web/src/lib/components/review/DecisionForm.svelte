@@ -229,8 +229,9 @@
 	}
 
 	const deflationReasonRequired = $derived(
-		(Number.parseFloat(deflateHours) || 0) > 0 ||
-			Boolean(project && hasAriAutomaticDeflation(project))
+		decision === 'approved' &&
+			((Number.parseFloat(deflateHours) || 0) > 0 ||
+				Boolean(project && hasAriAutomaticDeflation(project)))
 	);
 
 	function toggleChecklist(idx: number) {
@@ -676,35 +677,44 @@
 			</div>
 
 			{#if project?.rules.allowDeflation !== false}
-				<div class="border-surface-200-800 grid gap-4 border-t pt-4 sm:grid-cols-[12rem_1fr]">
-					<label class="label space-y-1">
-						<span class="label-text text-sm font-medium">Deflate (hours)</span>
-						<input
-							type="number"
-							min="0"
-							step="0.25"
-							class="input text-sm"
-							placeholder="0"
-							bind:value={deflateHours}
-							oninput={() => {
-								deflateTouched = true;
-								dirty = true;
-							}}
-						/>
-					</label>
-					<label class="label space-y-1">
-						<span class="label-text text-sm font-medium">Deflation reason</span>
-						<textarea
-							name="deflationReason"
-							rows="2"
-							class="textarea text-sm"
-							placeholder={deflationReasonRequired
-								? 'Required (includes Ari automatic / Fraud Squad cut notes)'
-								: 'Why hours were adjusted (optional when 0h deflated)'}
-							bind:value={deflationReason}
-							oninput={() => (dirty = true)}
-						></textarea>
-					</label>
+				<div class="border-surface-200-800 space-y-2 border-t pt-4">
+					{#if decision !== 'approved'}
+						<p class="text-surface-500 text-xs">
+							Deflations aren't needed on changes or rejections — Ari's default deflations are kept.
+						</p>
+					{/if}
+					<div class="grid gap-4 sm:grid-cols-[12rem_1fr]">
+						<label class="label space-y-1">
+							<span class="label-text text-sm font-medium">Deflate (hours)</span>
+							<input
+								type="number"
+								min="0"
+								step="0.25"
+								class="input text-sm"
+								placeholder="0"
+								bind:value={deflateHours}
+								oninput={() => {
+									deflateTouched = true;
+									dirty = true;
+								}}
+							/>
+						</label>
+						<label class="label space-y-1">
+							<span class="label-text text-sm font-medium">Deflation reason</span>
+							<textarea
+								name="deflationReason"
+								rows="2"
+								class="textarea text-sm"
+								placeholder={deflationReasonRequired
+									? 'Required (includes Ari automatic / Fraud Squad cut notes)'
+									: decision === 'approved'
+										? 'Why hours were adjusted (optional when 0h deflated)'
+										: "Keep Ari's default deflation note (optional)"}
+								bind:value={deflationReason}
+								oninput={() => (dirty = true)}
+							></textarea>
+						</label>
+					</div>
 				</div>
 			{/if}
 

@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { cp, mkdir, rm } from "node:fs/promises";
 import path from "node:path";
@@ -22,6 +22,77 @@ import {
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 256 * 1024;
+const GUI_IMAGE_LAYER_VERSION = "v1";
+
+export function guiImageTag(baseImage: string): string {
+  const hash = createHash("sha256")
+    .update(`${GUI_IMAGE_LAYER_VERSION}:${baseImage}`)
+    .digest("hex")
+    .slice(0, 12);
+  const safe = baseImage
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  return `localhost/ash-gui:${safe || "base"}-${hash}`;
+}
+
+export function buildGuiContainerfile(baseImage: string): string {
+  return [
+    `FROM ${baseImage}`,
+    "RUN if command -v apt-get >/dev/null 2>&1; then \\",
+    "      export DEBIAN_FRONTEND=noninteractive; \\",
+    "      apt-get update && \\",
+    "      (apt-get install -y --no-install-recommends \\",
+    "        libwayland-client0 libwayland-cursor0 libwayland-egl1 libxkbcommon0 \\",
+    "        libx11-6 libxext6 libxcursor1 libxrandr2 libxi6 libxfixes3 libxss1 \\",
+    "        libgl1 libglib2.0-0 libpulse0 libasound2t64 \\",
+    "       || apt-get install -y --no-install-recommends \\",
+    "        libwayland-client0 libwayland-cursor0 libwayland-egl1 libxkbcommon0 \\",
+    "        libx11-6 libxext6 libxcursor1 libxrandr2 libxi6 libxfixes3 libxss1 \\",
+    "        libgl1 libglib2.0-0 libpulse0 libasound2) && \\",
+    "      rm -rf /var/lib/apt/lists/*; \\",
+    "    fi",
+    "",
+  ].join("\n");
+}
+
+async function ensureGuiImage(
+  backend: "podman" | "docker",
+  binary: string,
+  baseImage: string,
+): Promise<string> {
+  if (baseImage.startsWith("localhost/ash-gui:")) {
+    return baseImage;
+  }
+  const tag = guiImageTag(baseImage);
+  try {
+    const checkArgs =
+      backend === "podman" ? ["image", "exists", tag] : ["image", "inspect", tag];
+    const checkProc = Bun.spawn([binary, ...checkArgs], {
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    if ((await checkProc.exited) === 0) {
+      return tag;
+    }
+
+    const containerfile = buildGuiContainerfile(baseImage);
+    const buildProc = Bun.spawn([binary, "build", "-t", tag, "-"], {
+      stdin: new Blob([containerfile]),
+      stdout: "ignore",
+      stderr: "pipe",
+    });
+    const code = await buildProc.exited;
+    if (code === 0) {
+      return tag;
+    }
+  } catch {
+    // Fall back to the original base image if building the GUI layer fails.
+  }
+  return baseImage;
+}
 
 function inferImageFromCommand(command?: string): string | null {
   if (!command?.trim()) return null;
@@ -200,6 +271,10 @@ export function buildContainerRunArgs(options: BuildContainerRunArgsOptions): st
 
     if (pathExists("/dev/dri")) {
       args.push("--device", "/dev/dri");
+    }
+    // Avoid Mesa DRI3/nouveau deadlocks in rootless containers (e.g. pygame.display.set_mode).
+    if (!options.env?.LIBGL_ALWAYS_SOFTWARE) {
+      args.push("-e", "LIBGL_ALWAYS_SOFTWARE=1");
     }
 
     const pulseSocket = xdgRuntimeDir ? path.join(xdgRuntimeDir, "pulse", "native") : "";
@@ -405,13 +480,16 @@ export class ContainerCommandRunner implements CommandRunner {
   async buildInteractiveCommand(request: ExecRequest): Promise<InteractiveCommand> {
     const scratchDir = await createScratchCopy(request.cwd, this.scratchRoot);
     const containerName = this.generateContainerName();
-    const image = selectContainerImage({
+    const baseImage = selectContainerImage({
       explicitImage: request.image,
       configDefaultImage: this.defaultImage,
       demoUrl: request.demoUrl,
       command: commandToShellString(request.command),
       cwd: request.cwd,
     });
+    const image = request.gui
+      ? await ensureGuiImage(this.backend, this.binary, baseImage)
+      : baseImage;
     const args = buildContainerRunArgs({
       backend: this.backend,
       containerName,

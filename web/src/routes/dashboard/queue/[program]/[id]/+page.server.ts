@@ -4,6 +4,6 @@ import type { PageServerLoad } from './$types';
 export const load: PageServerLoad = ({ params }) => {
 	throw redirect(
 		302,
-		`/review/${encodeURIComponent(params.program)}/${encodeURIComponent(params.id)}/checks`
+		`/review/${encodeURIComponent(params.program)}/${encodeURIComponent(params.id)}/overview`
 	);
 };

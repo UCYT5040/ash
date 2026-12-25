@@ -249,6 +249,9 @@
 						: undefined}
 					bind:value={cookieInput}
 				/>
+				<p class="text-surface-500 text-xs">
+					Copy the full <code>ari_session=&lt;value&gt;</code> cookie from DevTools → Application/Storage → Cookies on <code>ari.hackclub.com</code>.
+				</p>
 
 				<div class="pt-1">
 					<button

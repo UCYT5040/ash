@@ -644,12 +644,19 @@ export function createAshMcpServer(deps: AshMcpServerDeps): McpServer {
       draftNote: z.string(),
       internalNote: z.string().optional(),
       technicalFeatures: z.string().optional(),
-      deflateSeconds: z.number().nonnegative().nullable().optional(),
+      deflateSeconds: z
+        .number()
+        .nonnegative()
+        .nullable()
+        .optional()
+        .describe(
+          "Only set on `approved` decisions when suggesting additional deflation beyond Ari's automatic cuts. Ignored on `changes`/`rejected` (Ari defaults are kept).",
+        ),
       deflationReason: z
         .string()
         .optional()
         .describe(
-          "Optional when 0h are deflated and Ari has no automatic/Fraud Squad cut. Required when deflating or when Ari prefilled a deflation reason — preserve and append/edit Ari's `prefilledDeflationReason` rather than replacing it.",
+          "Optional when 0h are deflated and Ari has no automatic/Fraud Squad cut. Ignored on `changes`/`rejected` (Ari's default/prefilled deflation is kept). On `approved`, preserve and append/edit Ari's `prefilledDeflationReason` rather than replacing it.",
         ),
       demoExpectation: demoExpectationSchema,
       flagDispositions: z.array(FlagDispositionSchema),
@@ -658,10 +665,21 @@ export function createAshMcpServer(deps: AshMcpServerDeps): McpServer {
     },
     async (args) => {
       const prefilledDeflation = deps.project ? getAriPrefilledDeflationReason(deps.project) : "";
-      const resolvedDeflationReason =
-        !args.deflationReason?.trim() && args.decision === "approved" && prefilledDeflation
-          ? prefilledDeflation
-          : args.deflationReason;
+      const defaultDraftDeflate = deps.project?.draft?.deflateSeconds ?? undefined;
+      let resolvedDeflateSeconds = args.deflateSeconds;
+      let resolvedDeflationReason = args.deflationReason;
+
+      if (args.decision === "approved") {
+        if (!resolvedDeflationReason?.trim() && prefilledDeflation) {
+          resolvedDeflationReason = prefilledDeflation;
+        }
+      } else {
+        // Keep Ari's default deflations on changes/rejected rather than custom ACP deflations.
+        resolvedDeflateSeconds = defaultDraftDeflate;
+        resolvedDeflationReason = prefilledDeflation || undefined;
+      }
+
+      const { deflateSeconds: _ds, deflationReason: _dr, ...baseArgs } = args;
       const recommendation = RecommendationSchema.parse({
         recommendationId: randomUUID(),
         projectId: deps.projectId,
@@ -669,7 +687,8 @@ export function createAshMcpServer(deps: AshMcpServerDeps): McpServer {
         commitSha: deps.commitSha,
         sessionId: deps.sessionId,
         createdAt: new Date().toISOString(),
-        ...args,
+        ...baseArgs,
+        ...(resolvedDeflateSeconds !== undefined ? { deflateSeconds: resolvedDeflateSeconds } : {}),
         ...(resolvedDeflationReason !== undefined ? { deflationReason: resolvedDeflationReason } : {}),
       });
 
