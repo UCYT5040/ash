@@ -1,4 +1,5 @@
 import { defineEnvVars } from '@sveltejs/kit/env';
+import { parseAllowedSlackIds } from './lib/server/whitelist';
 
 function optionalPositiveInt(name: string, fallback: number) {
 	return (value: string | undefined): number => {
@@ -30,6 +31,10 @@ export const variables = defineEnvVars({
 	},
 	HACKCLUB_AUTH_CLIENT_SECRET: {
 		description: 'Hack Club Auth OAuth client secret.'
+	},
+	ALLOWED_SLACK_IDS: {
+		description: 'Optional comma-separated Slack ID whitelist (leave empty to allow any user).',
+		schema: parseAllowedSlackIds
 	},
 	ASH_LEASE_TTL_MS: {
 		description: 'Optional default daemon lease TTL in milliseconds (default: 120000).',

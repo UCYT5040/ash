@@ -1,14 +1,18 @@
 import { betterAuth, type BetterAuthPlugin } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
+import { APIError } from 'better-auth/api';
 import { genericOAuth } from 'better-auth/plugins';
+import { eq } from 'drizzle-orm';
 import type { CoordinatorDb } from './db';
 import * as schema from './db/schema';
+import { isSlackIdAllowed } from './whitelist';
 
 export interface BetterAuthFactoryConfig {
 	secret: string;
 	baseURL?: string;
 	hackClubClientId: string;
 	hackClubClientSecret: string;
+	allowedSlackIds?: readonly string[] | null;
 	extraPlugins?: BetterAuthPlugin[];
 }
 
@@ -48,6 +52,40 @@ export function createBetterAuth(db: CoordinatorDb, config: BetterAuthFactoryCon
 				}
 			}
 		},
+		databaseHooks: {
+			user: {
+				create: {
+					before: async (userData) => {
+						const slackId = (userData as { slackId?: string | null }).slackId;
+						if (!isSlackIdAllowed(slackId, config.allowedSlackIds)) {
+							throw new APIError('FORBIDDEN', {
+								code: 'NOT_WHITELISTED',
+								message: 'Your Slack account is not authorized to access ASH.'
+							});
+						}
+						return { data: userData };
+					}
+				}
+			},
+			session: {
+				create: {
+					before: async (sessionData) => {
+						const userRow = db
+							.select({ slackId: schema.user.slackId })
+							.from(schema.user)
+							.where(eq(schema.user.id, sessionData.userId))
+							.get();
+						if (!isSlackIdAllowed(userRow?.slackId, config.allowedSlackIds)) {
+							throw new APIError('FORBIDDEN', {
+								code: 'NOT_WHITELISTED',
+								message: 'Your Slack account is not authorized to access ASH.'
+							});
+						}
+						return { data: sessionData };
+					}
+				}
+			}
+		},
 		plugins: [
 			genericOAuth({
 				config: [
@@ -62,6 +100,7 @@ export function createBetterAuth(db: CoordinatorDb, config: BetterAuthFactoryCon
 						clientSecret,
 						scopes: ['openid', 'profile', 'email', 'slack_id'],
 						pkce: true,
+						overrideUserInfo: true,
 						mapProfileToUser: (profile) => ({
 							name:
 								(typeof profile.name === 'string' && profile.name.trim()) ||

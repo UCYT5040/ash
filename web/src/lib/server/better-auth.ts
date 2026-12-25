@@ -1,5 +1,6 @@
 import { sveltekitCookies } from 'better-auth/svelte-kit';
 import {
+	ALLOWED_SLACK_IDS,
 	BETTER_AUTH_SECRET,
 	BETTER_AUTH_URL,
 	HACKCLUB_AUTH_CLIENT_ID,
@@ -38,6 +39,7 @@ export async function getAuth(): Promise<AshAuth> {
 				baseURL: BETTER_AUTH_URL,
 				hackClubClientId: HACKCLUB_AUTH_CLIENT_ID,
 				hackClubClientSecret: HACKCLUB_AUTH_CLIENT_SECRET,
+				allowedSlackIds: ALLOWED_SLACK_IDS,
 				// Must remain the last plugin so Better Auth cookies propagate on SvelteKit responses.
 				extraPlugins: [sveltekitCookies(getRequestEvent)]
 			});

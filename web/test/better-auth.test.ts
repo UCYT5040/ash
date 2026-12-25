@@ -4,6 +4,7 @@ import { drizzle } from 'drizzle-orm/bun-sqlite';
 import { createBetterAuth } from '../src/lib/server/better-auth-core';
 import { ensureSchema } from '../src/lib/server/db/init';
 import * as schema from '../src/lib/server/db/schema';
+import { isSlackIdAllowed, parseAllowedSlackIds } from '../src/lib/server/whitelist';
 
 function makeTestDb() {
 	const sqlite = new Database(':memory:');
@@ -81,6 +82,75 @@ describe('web Better Auth (Hack Club Auth)', () => {
 			expect(scopes).toContain('profile');
 			expect(scopes).toContain('email');
 			expect(scopes).toContain('slack_id');
+		} finally {
+			sqlite.close();
+		}
+	});
+});
+
+describe('Slack ID whitelist', () => {
+	test('parseAllowedSlackIds returns null when unset/empty and deduplicates entries', () => {
+		expect(parseAllowedSlackIds(undefined)).toBeNull();
+		expect(parseAllowedSlackIds('')).toBeNull();
+		expect(parseAllowedSlackIds(' ,  , ')).toBeNull();
+		expect(parseAllowedSlackIds(' U08HC7N4JJW , U0921E013H7, U08HC7N4JJW ')).toEqual([
+			'U08HC7N4JJW',
+			'U0921E013H7'
+		]);
+	});
+
+	test('isSlackIdAllowed allows anyone when disabled and restricts when enabled', () => {
+		expect(isSlackIdAllowed(null, null)).toBe(true);
+		expect(isSlackIdAllowed('U_ANYONE', [])).toBe(true);
+		expect(isSlackIdAllowed('U08HC7N4JJW', ['U08HC7N4JJW'])).toBe(true);
+		expect(isSlackIdAllowed('U0921E013H7', ['U08HC7N4JJW'])).toBe(false);
+		expect(isSlackIdAllowed(null, ['U08HC7N4JJW'])).toBe(false);
+	});
+
+	test('databaseHooks.user.create.before blocks non-whitelisted users and allows whitelisted or disabled', async () => {
+		const { sqlite, db } = makeTestDb();
+		try {
+			const restricted = createBetterAuth(db, {
+				secret: 'test-secret-at-least-32-chars-long!',
+				baseURL: 'http://localhost:5173',
+				hackClubClientId: 'test_cid',
+				hackClubClientSecret: 'test_csecret',
+				allowedSlackIds: ['U08HC7N4JJW']
+			});
+			const restrictHook = restricted.options.databaseHooks?.user?.create?.before;
+			expect(restrictHook).toBeDefined();
+
+			const baseUser = {
+				id: 'u1',
+				name: 'Test',
+				email: 'test@example.com',
+				emailVerified: true,
+				createdAt: new Date(),
+				updatedAt: new Date()
+			};
+
+			await expect(
+				restrictHook!({ ...baseUser, slackId: 'U0921E013H7' } as never, null)
+			).rejects.toMatchObject({
+				body: { code: 'NOT_WHITELISTED' }
+			});
+
+			const allowedRes = await restrictHook!(
+				{ ...baseUser, slackId: 'U08HC7N4JJW' } as never,
+				null
+			);
+			expect(allowedRes).toBeTruthy();
+
+			const open = createBetterAuth(db, {
+				secret: 'test-secret-at-least-32-chars-long!',
+				baseURL: 'http://localhost:5173',
+				hackClubClientId: 'test_cid',
+				hackClubClientSecret: 'test_csecret',
+				allowedSlackIds: null
+			});
+			const openHook = open.options.databaseHooks?.user?.create?.before;
+			const openRes = await openHook!({ ...baseUser, slackId: 'U_ANYONE' } as never, null);
+			expect(openRes).toBeTruthy();
 		} finally {
 			sqlite.close();
 		}
