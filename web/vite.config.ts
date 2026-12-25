@@ -5,6 +5,10 @@ import adapter from '@sveltejs/adapter-node';
 import { sveltekit } from '@sveltejs/kit/vite';
 
 export default defineConfig({
+	ssr: {
+		// Keep better-auth external so it resolves its own Zod v4 dependency instead of web's Zod v3.
+		external: ['better-auth', '@better-auth/core']
+	},
 	plugins: [
 		tailwindcss(),
 		sveltekit({
