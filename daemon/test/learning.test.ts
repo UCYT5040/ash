@@ -561,7 +561,13 @@ describe("learning/analyzer & triage prompt injection", () => {
 
     const prompt = buildTriagePrompt({
       programSlug: "prog_1",
-      project: promptProject,
+      programName: "PHANTOM",
+      project: {
+        ...promptProject,
+        automaticCutNotes: [
+          "30m was deflated by Fraud Squad after inspecting the fraud details. Their reason: ai typing",
+        ],
+      },
       audit,
       demoRecipe: null,
       runnerBackend: "podman",
@@ -592,6 +598,12 @@ describe("learning/analyzer & triage prompt injection", () => {
     expect(prompt).toContain("30m Lapses (1 clip(s))");
     expect(prompt).toContain("15m devlogs");
     expect(prompt).toContain("ALL 10 ACP checks");
+    expect(prompt).toContain('"PHANTOM" (id: prog_1)');
+    expect(prompt).toContain("NOT a separate YSWS program");
+    expect(prompt).toContain("NOT evidence of double-dipping");
+    expect(prompt).toContain("Ari prefilled deflation reason");
+    expect(prompt).toContain("Their reason: ai typing");
+    expect(prompt).toContain("optional (leave empty/omitted) if `0h` were deflated");
 
     const detPrompt = buildDeterministicRejectionReviewPrompt({
       programSlug: "prog_1",
@@ -742,6 +754,67 @@ describe("learning/analyzer & triage prompt injection", () => {
         },
       },
     });
+
+    const projectWithCut = makeFakeProject();
+    projectWithCut.automaticCutNotes = [
+      "1h was deflated by Fraud Squad after inspecting the fraud details. Their reason: a bit off",
+    ];
+    projectWithCut.deductionLabel = "Fraud Squad";
+    projectWithCut.settlementEvidence.deductionsSeconds = { fs_1: 3600 };
+
+    const mcpServerCut = createAshMcpServer({
+      programSlug: "phantom",
+      programName: "PHANTOM",
+      projectId: "sub_cut",
+      sessionId: "sess_cut",
+      commitSha: "deadbeef",
+      project: projectWithCut,
+      repo: null,
+      runner: null,
+      auditStore,
+      acpStore,
+      browserScriptStore,
+    });
+    const [cutClientT, cutServerT] = InMemoryTransport.createLinkedPair();
+    const cutClient = new Client({ name: "ash-test-cut", version: "0.0.0" });
+    try {
+      await Promise.all([mcpServerCut.connect(cutServerT), cutClient.connect(cutClientT)]);
+      const cutCtxRes = await cutClient.callTool({ name: "get_submission_context", arguments: {} });
+      const cutCtx = JSON.parse(
+        (cutCtxRes.content as Array<{ type: string; text?: string }>)[0]?.text ?? "{}",
+      ) as {
+        programName: string | null;
+        platformNote: string;
+        project: {
+          automaticCutNotes: string[];
+          prefilledDeflationReason: string;
+        };
+      };
+      expect(cutCtx.programName).toBe("PHANTOM");
+      expect(cutCtx.platformNote).toContain("NOT a separate YSWS program");
+      expect(cutCtx.project.automaticCutNotes).toHaveLength(1);
+      expect(cutCtx.project.prefilledDeflationReason).toContain("Their reason: a bit off");
+
+      const recRes = await cutClient.callTool({
+        name: "submit_recommendation",
+        arguments: {
+          decision: "approved",
+          summary: "Solid project, FS cut kept.",
+          draftNote: "Nice work!",
+          demoExpectation: "works",
+          flagDispositions: [],
+        },
+      });
+      const recParsed = JSON.parse(
+        (recRes.content as Array<{ type: string; text?: string }>)[0]?.text ?? "{}",
+      ) as { recommendation: { deflationReason?: string } };
+      expect(recParsed.recommendation.deflationReason).toBe(
+        "1h was deflated by Fraud Squad after inspecting the fraud details. Their reason: a bit off",
+      );
+    } finally {
+      await cutClient.close();
+      await mcpServerCut.close();
+    }
 
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: "ash-test", version: "0.0.0" });

@@ -534,10 +534,16 @@ export function registerTriageCommand(
             ])
           : [null, []];
 
+        const programName = await adapter
+          .listPrograms()
+          .then((list) => list.find((p) => p.id === target.program)?.name)
+          .catch(() => undefined);
+
         const result = await runTriage({
           provider,
           model,
           programSlug: target.program,
+          programName,
           project,
           audit: bundle,
           commitSha,

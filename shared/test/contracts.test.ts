@@ -8,6 +8,8 @@ import {
   DemoRecipeSchema,
   DemoStateSchema,
   formatRejectionMessage,
+  getAriPrefilledDeflationReason,
+  hasAriAutomaticDeflation,
   HumanReviewSchema,
   LearningContextSchema,
   LeaseAcquireResponseSchema,
@@ -245,6 +247,8 @@ describe("@ash/shared contracts", () => {
     expect(DEFAULT_REVIEW_GUIDE_MARKDOWN).toContain("Leave `technicalFeatures` empty");
     expect(DEFAULT_REVIEW_GUIDE_MARKDOWN).toContain("Technical Features");
     expect(DEFAULT_REVIEW_GUIDE_MARKDOWN).toContain("Deflation Reasoning");
+    expect(DEFAULT_REVIEW_GUIDE_MARKDOWN).toContain("preserve that prefilled text as the base");
+    expect(DEFAULT_REVIEW_GUIDE_MARKDOWN).toContain("optional** (leave empty/omitted) when `0h` are deflated");
 
     const guide = ProgramReviewGuideSchema.parse({
       programSlug: "phantom",
@@ -316,5 +320,63 @@ describe("@ash/shared contracts", () => {
       styleProfile: profile,
     });
     expect(ctx.styleProfile?.examples).toHaveLength(2);
+  });
+
+  test("getAriPrefilledDeflationReason and hasAriAutomaticDeflation reflect Ari drafts and automatic cuts", () => {
+    const emptyProj = {
+      draft: null,
+      automaticCutNotes: [] as string[],
+      hours: {
+        hackatimeSeconds: 3600,
+        devlogSeconds: 0,
+        lapseSeconds: 0,
+        afterLastCommitSeconds: 0,
+        programSeconds: 0,
+        aiDiscountedSeconds: 0,
+      },
+      settlementEvidence: {
+        commits: [],
+        devlogs: [],
+        clips: [],
+        ship: { hackatimeSeconds: 3600, afterLastCommitSeconds: 0, programSeconds: 0 },
+        collaborators: [],
+        deductionsSeconds: null,
+      },
+    };
+    expect(getAriPrefilledDeflationReason(emptyProj)).toBe("");
+    expect(hasAriAutomaticDeflation(emptyProj)).toBe(false);
+
+    const autoCutProj = {
+      ...emptyProj,
+      automaticCutNotes: [
+        "30m was deflated by Fraud Squad after inspecting the fraud details. Their reason: ai typing",
+      ],
+      settlementEvidence: {
+        ...emptyProj.settlementEvidence,
+        deductionsSeconds: { cut_1: 1800 },
+      },
+    };
+    expect(getAriPrefilledDeflationReason(autoCutProj)).toBe(
+      "30m was deflated by Fraud Squad after inspecting the fraud details. Their reason: ai typing",
+    );
+    expect(hasAriAutomaticDeflation(autoCutProj)).toBe(true);
+
+    const draftOverrideProj = {
+      ...autoCutProj,
+      draft: {
+        note: "",
+        audit: "",
+        technicalFeatures: "",
+        deflationReason: '1h deflated by FS: "a bit off"',
+        adjustments: {},
+        deflateSeconds: 3600,
+        collaboratorDeflates: {},
+        collaboratorNotes: {},
+        fieldValues: {},
+        checks: [],
+        fixChecks: [],
+      },
+    };
+    expect(getAriPrefilledDeflationReason(draftOverrideProj)).toBe('1h deflated by FS: "a bit off"');
   });
 });

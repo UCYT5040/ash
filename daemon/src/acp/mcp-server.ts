@@ -12,6 +12,7 @@ import {
   DemoRecipeSchema,
   demoRecipeConfidenceSchema,
   FlagDispositionSchema,
+  getAriPrefilledDeflationReason,
   globalCheckReportCategorySchema,
   globalCheckReportTriggerSchema,
   recommendationDecisionSchema,
@@ -55,6 +56,7 @@ export function truncateHeadTail(text: string, maxBytes: number): { text: string
 
 export interface AshMcpServerDeps {
   programSlug: string;
+  programName?: string;
   projectId: string;
   sessionId: string;
   commitSha: string;
@@ -152,6 +154,9 @@ export function createAshMcpServer(deps: AshMcpServerDeps): McpServer {
 
       const payload = {
         programSlug: deps.programSlug,
+        programName: deps.programName ?? null,
+        platformNote:
+          "Ari is Hack Club's review dashboard, NOT a separate YSWS program. Fields in project.ship.meta referencing the current program (e.g. 'Phantom project', 'Phantom submission', 'Phantom new work', 'Phantom tracked total') are ingestion metadata for THIS submission itself and are NOT evidence of double-dipping.",
         projectId: deps.projectId,
         sessionId: deps.sessionId,
         commitSha: deps.commitSha,
@@ -162,6 +167,11 @@ export function createAshMcpServer(deps: AshMcpServerDeps): McpServer {
                 description: deps.project.ship.description?.slice(0, 4000) ?? null,
               },
               hours: deps.project.hours,
+              automaticCutNotes: deps.project.automaticCutNotes,
+              deductionLabel: deps.project.deductionLabel,
+              automaticDeductionsSeconds: deps.project.settlementEvidence?.deductionsSeconds ?? null,
+              existingDraftDeflationReason: deps.project.draft?.deflationReason ?? null,
+              prefilledDeflationReason: getAriPrefilledDeflationReason(deps.project),
               warnings: deps.project.warnings,
               makers: deps.project.makers,
               collaborators: deps.project.collaborators,
@@ -619,13 +629,23 @@ export function createAshMcpServer(deps: AshMcpServerDeps): McpServer {
       internalNote: z.string().optional(),
       technicalFeatures: z.string().optional(),
       deflateSeconds: z.number().nonnegative().nullable().optional(),
-      deflationReason: z.string().optional(),
+      deflationReason: z
+        .string()
+        .optional()
+        .describe(
+          "Optional when 0h are deflated and Ari has no automatic/Fraud Squad cut. Required when deflating or when Ari prefilled a deflation reason — preserve and append/edit Ari's `prefilledDeflationReason` rather than replacing it.",
+        ),
       demoExpectation: demoExpectationSchema,
       flagDispositions: z.array(FlagDispositionSchema),
       customFields: z.record(z.union([z.string(), z.boolean(), z.array(z.string())])).optional(),
       checks: z.array(z.boolean()).optional(),
     },
     async (args) => {
+      const prefilledDeflation = deps.project ? getAriPrefilledDeflationReason(deps.project) : "";
+      const resolvedDeflationReason =
+        !args.deflationReason?.trim() && args.decision === "approved" && prefilledDeflation
+          ? prefilledDeflation
+          : args.deflationReason;
       const recommendation = RecommendationSchema.parse({
         recommendationId: randomUUID(),
         projectId: deps.projectId,
@@ -634,6 +654,7 @@ export function createAshMcpServer(deps: AshMcpServerDeps): McpServer {
         sessionId: deps.sessionId,
         createdAt: new Date().toISOString(),
         ...args,
+        ...(resolvedDeflationReason !== undefined ? { deflationReason: resolvedDeflationReason } : {}),
       });
 
       const recordedIds = new Set(

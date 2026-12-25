@@ -54,7 +54,9 @@ Keep \`internalNote\` purely factual and verifiable during a spot-check — do n
 - Bad: "Built with HTML, CSS, and JavaScript" or "Uses React."
 
 ## Deflation Reasoning (\`deflationReason\`)
-- Keep it brief and concrete: point to which commits looked over-timed or which lapses/gaps did not line up with output.
+- \`deflationReason\` is **optional** (leave empty/omitted) when \`0h\` are deflated AND Ari has no automatic AI or Fraud Squad cut.
+- When Ari prefills a deflation reason (from Fraud Squad, automatic ⅓ AI-coding discounting, or an existing draft), **preserve that prefilled text as the base** and only append to or lightly edit it if recommending additional deflation (or keep it intact if no extra deflation is needed).
+- Keep any added deflation note brief and concrete: point to which commits looked over-timed or which lapses/gaps did not line up with output.
 
 ## Maker-Facing Notes (\`draftNote\`)
 - Always stay warm, encouraging, and constructive — even for low-quality or rejected submissions (encourage them to keep building and reshipping).

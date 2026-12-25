@@ -1,10 +1,12 @@
 <script lang="ts">
-	import type {
-		AriDecisionDraft,
-		AriProject,
-		HumanReview,
-		Recommendation,
-		RecommendationDecision
+	import {
+		getAriPrefilledDeflationReason,
+		hasAriAutomaticDeflation,
+		type AriDecisionDraft,
+		type AriProject,
+		type HumanReview,
+		type Recommendation,
+		type RecommendationDecision
 	} from '@ash/shared';
 	import {
 		Bot,
@@ -91,9 +93,13 @@
 		if (humanReview?.editedDraft?.deflationReason !== undefined) {
 			return humanReview.editedDraft.deflationReason;
 		}
-		if (project?.draft?.deflationReason !== undefined) return project.draft.deflationReason;
-		if (recommendation?.deflationReason !== undefined) return recommendation.deflationReason;
-		return '';
+		if (project?.draft?.deflationReason !== undefined) {
+			if (project.draft.deflationReason.trim() || !recommendation?.deflationReason) {
+				return project.draft.deflationReason;
+			}
+		}
+		if (recommendation?.deflationReason) return recommendation.deflationReason;
+		return project ? getAriPrefilledDeflationReason(project) : '';
 	}
 
 	let decision = $state<RecommendationDecision>(pickInitialDecision());
@@ -192,7 +198,8 @@
 			recommendation.deflateSeconds != null
 				? String(Math.round((recommendation.deflateSeconds / 3600) * 100) / 100)
 				: '';
-		deflationReason = recommendation.deflationReason ?? '';
+		deflationReason =
+			recommendation.deflationReason || (project ? getAriPrefilledDeflationReason(project) : '');
 		if (recommendation.checks) checklistState = [...recommendation.checks];
 		dirty = false;
 		hasUnappliedUpdate = false;
@@ -212,6 +219,11 @@
 		note = note.trim() ? `${note.trimEnd()}\n\n${body}` : body;
 		dirty = true;
 	}
+
+	const deflationReasonRequired = $derived(
+		(Number.parseFloat(deflateHours) || 0) > 0 ||
+			Boolean(project && hasAriAutomaticDeflation(project))
+	);
 
 	function toggleChecklist(idx: number) {
 		const next = [...checklistState];
@@ -576,7 +588,9 @@
 							name="deflationReason"
 							rows="2"
 							class="textarea text-sm"
-							placeholder="Why hours were adjusted (optional)"
+							placeholder={deflationReasonRequired
+								? 'Required (includes Ari automatic / Fraud Squad cut notes)'
+								: 'Why hours were adjusted (optional when 0h deflated)'}
 							bind:value={deflationReason}
 							oninput={() => (dirty = true)}
 						></textarea>

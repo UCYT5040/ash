@@ -112,6 +112,7 @@ export class DaemonJobManager {
   private readonly inFlightKeys = new Map<string, string>();
   private readonly controllers = new Map<string, AbortController>();
   private readonly skippedAt = new Map<string, number>();
+  private readonly programNameCache = new Map<string, string>();
 
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private polling = false;
@@ -126,6 +127,23 @@ export class DaemonJobManager {
     this.maxHistory = options.maxHistory ?? DEFAULT_MAX_HISTORY;
     this.onJobUpdate = options.onJobUpdate;
     this.onAcpStream = options.onAcpStream;
+  }
+
+  private async resolveProgramName(
+    adapter: AriAdapter,
+    programSlug: string,
+  ): Promise<string | undefined> {
+    const cached = this.programNameCache.get(programSlug);
+    if (cached) return cached;
+    try {
+      const programs = await adapter.listPrograms();
+      for (const p of programs) {
+        if (p.id && p.name) this.programNameCache.set(p.id, p.name);
+      }
+      return this.programNameCache.get(programSlug);
+    } catch {
+      return undefined;
+    }
   }
 
   private jobKey(programSlug: string, projectId: string): string {
@@ -561,9 +579,10 @@ export class DaemonJobManager {
       }
 
       const adapter = await this.getAriAdapter(config);
-      const [project, currentUser] = await Promise.all([
+      const [project, currentUser, programName] = await Promise.all([
         adapter.getProject(opts.programSlug, opts.projectId),
         adapter.getCurrentUser().catch(() => null),
+        this.resolveProgramName(adapter, opts.programSlug),
       ]);
 
       const runnerConfig = resolveRunnerConfig(config);
@@ -726,6 +745,7 @@ export class DaemonJobManager {
         provider: acpConfig.provider,
         model: acpConfig.model,
         programSlug: opts.programSlug,
+        programName,
         project,
         audit: bundle,
         commitSha,

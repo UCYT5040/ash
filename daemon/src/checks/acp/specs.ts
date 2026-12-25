@@ -80,7 +80,7 @@ export const ACP_CHECK_SPECS: readonly AcpCheckSpec[] = [
     description:
       "Determines whether the submission is double-dipped across programs with no meaningful new time or work.",
     instructions:
-      "Check Ari's DOUBLE_DIP / HOURS_REUSE flags, pastProjects, and recent commits. Fail if the project is already paid elsewhere and has zero meaningful new work/time. If there IS new time alongside overlap, warn (do not fail) and specify how much time to deflate.",
+      "Ari is Hack Club's review platform, NOT a separate YSWS program. `ship.meta` fields referencing the current program (e.g. 'Phantom project', 'Phantom submission', 'Phantom new work', 'Phantom tracked total') describe THIS submission itself and are NEVER evidence of double-dipping. Only flag a double dip when Ari raises a DOUBLE_DIP / HOURS_REUSE warning, or when `pastProjects` / repo evidence shows the same project or hours were already submitted to a *different* YSWS program or already paid in a prior ship with zero meaningful new work. If there IS new time alongside overlap, warn (do not fail) and specify how much time to deflate.",
   },
   {
     id: "tutorial-originality",

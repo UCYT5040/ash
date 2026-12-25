@@ -15,6 +15,7 @@ import { UsageError, type CliContext } from "../context";
 
 interface McpCommandOptions {
   program: string;
+  programName?: string;
   project: string;
   session: string;
   commit?: string;
@@ -45,6 +46,7 @@ export function registerMcpCommand(
     .command("mcp")
     .description("Run the ASH stdio MCP server for an ACP agent triage session")
     .requiredOption("--program <slug>", "Ari program slug/ID")
+    .option("--program-name <name>", "human-readable Ari program name (e.g. PHANTOM)")
     .requiredOption("--project <id>", "Ari submission/project ID")
     .requiredOption("--session <id>", "ASH ACP session ID")
     .option("--commit <sha>", "commit SHA for this audit/session")
@@ -150,6 +152,7 @@ export function registerMcpCommand(
       try {
         await runStdioMcpServer({
           programSlug: opts.program,
+          programName: opts.programName,
           projectId: opts.project,
           sessionId: opts.session,
           commitSha,

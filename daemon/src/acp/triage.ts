@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   DEFAULT_REVIEW_GUIDE_MARKDOWN,
+  getAriPrefilledDeflationReason,
   type AcpAvailableCommand,
   type AcpSession,
   type AriProject,
@@ -30,6 +31,7 @@ import type { AcpProvider } from "../config/store";
 
 export interface BuildTriagePromptInput {
   programSlug: string;
+  programName?: string;
   project: AriProject;
   audit: AuditBundle;
   demoRecipe: DemoRecipe | null;
@@ -105,11 +107,24 @@ export function buildTriagePrompt(input: BuildTriagePromptInput): string {
     (s) => `- ${s.id} (${s.severity}): ${s.description}`,
   );
 
+  const programLabel = input.programName?.trim()
+    ? `"${input.programName.trim()}" (id: ${input.programSlug})`
+    : input.programSlug;
+  const prefilledDeflationReason = getAriPrefilledDeflationReason(project);
+
   const sections: string[] = [
-    `You are triaging Hack Club Ari submission "${project.ship.title}" (id: ${project.ship.id}, program: ${input.programSlug}).`,
+    `You are triaging submission "${project.ship.title}" for Hack Club program ${programLabel} on Ari (Ari is Hack Club's review dashboard, NOT a separate YSWS program).`,
     `Repo: ${project.ship.repoUrl}`,
     `Demo: ${project.ship.demoUrl ?? "(none)"}`,
     `Tracked time: ${Math.round(project.hours.hackatimeSeconds / 60)}m Hackatime, ${Math.round(project.hours.lapseSeconds / 60)}m Lapses (${project.evidence.clips.length} clip(s)), ${Math.round(project.hours.devlogSeconds / 60)}m devlogs, ${Math.round(project.hours.afterLastCommitSeconds / 60)}m after last commit, ${Math.round(project.hours.aiDiscountedSeconds / 60)}m AI-discounted.`,
+    `Note: \`ship.meta\` fields referencing the current program (e.g. "Phantom project", "Phantom submission", "Phantom new work", "Phantom tracked total") describe THIS submission itself and are NOT evidence of double-dipping.`,
+    ...(prefilledDeflationReason
+      ? [
+          "",
+          "Ari prefilled deflation reason (preserve and append/edit if recommending additional deflation; keep intact if approving with no extra deflation):",
+          prefilledDeflationReason,
+        ]
+      : []),
     "",
     "Static check results (already computed):",
     ...(checkLines.length > 0 ? checkLines : ["- (none)"]),
@@ -131,7 +146,8 @@ export function buildTriagePrompt(input: BuildTriagePromptInput): string {
     "   - `technicalFeatures`: for `approved`, write 1–2 concise sentences covering stack and notable features (matching reviewer style). For `changes`/`rejected`, leave empty (`\"\"`) unless specifically needed.",
     "   - `draftNote`: write a warm, encouraging, constructive maker-facing note / changes / rejection message (always reviewed by a human before sending; include deflation reasoning if hours were deflated).",
     "   - `flagDispositions`: cover any failed/warning static checks or Ari flags (explain clearly; never casually dismiss Ari flags).",
-    "   - `deflateSeconds` and `deflationReason`: suggest specific commit/lapse deflation reasoning if hours appear inflated (weighing art/assets and overall quality).",
+    "   - `deflateSeconds`: suggest additional deflation (beyond any automatic Fraud Squad / AI cuts) only if hours appear inflated; omit or null if none.",
+    "   - `deflationReason`: optional (leave empty/omitted) if `0h` were deflated AND Ari has no prefilled Fraud Squad / automatic AI cut note; required if deflating or if Ari prefilled a deflation reason (preserve Ari's prefilled text and append to or lightly edit it rather than overwriting it).",
     "6. If you encounter a repeatable issue that should have been handled by a static check (or a human asks you to adjust something a static check could reasonably catch — skip hyper-niche edge cases), call `report_static_check_gap` briefly and immediately continue your review.",
     "7. The Program Review & Justification Guide and Reviewer Writing Style Profile are provided ONCE below; call `get_review_guidelines` later in the session if you ever need to re-read them.",
     "",
@@ -180,6 +196,7 @@ export function buildTriagePrompt(input: BuildTriagePromptInput): string {
 
 export interface BuildDeterministicRejectionReviewPromptInput {
   programSlug: string;
+  programName?: string;
   project: AriProject;
   audit: AuditBundle;
   failedBlockingChecks: readonly CheckResult[];
@@ -203,8 +220,11 @@ export function buildDeterministicRejectionReviewPrompt(
     }
   }
 
+  const programLabel = input.programName?.trim()
+    ? `"${input.programName.trim()}" (id: ${input.programSlug})`
+    : input.programSlug;
   const sections: string[] = [
-    `You are doing a quick sanity check on a deterministic rejection for Hack Club Ari submission "${project.ship.title}" (id: ${project.ship.id}, program: ${input.programSlug}).`,
+    `You are doing a quick sanity check on a deterministic rejection for submission "${project.ship.title}" for Hack Club program ${programLabel} on Ari (Ari is Hack Club's review dashboard, NOT a separate YSWS program).`,
     `Repo: ${project.ship.repoUrl}`,
     `Demo: ${project.ship.demoUrl ?? "(none)"}`,
     "",
@@ -267,6 +287,7 @@ export interface RunTriageOptions {
   provider: AcpProvider;
   model: string;
   programSlug: string;
+  programName?: string;
   project: AriProject;
   audit: AuditBundle;
   commitSha: string;
@@ -339,6 +360,7 @@ function buildMcpArgs(
     mcpScriptPath: string;
     configPathOverride?: string;
     programSlug: string;
+    programName?: string;
     project: AriProject;
     commitSha: string;
     repoPath: string | null;
@@ -363,6 +385,9 @@ function buildMcpArgs(
     "--commit",
     options.commitSha,
   );
+  if (options.programName?.trim()) {
+    args.push("--program-name", options.programName.trim());
+  }
   if (options.repoPath) {
     args.push("--repo", options.repoPath);
   }
@@ -610,6 +635,7 @@ export async function runTriage(options: RunTriageOptions): Promise<TriageResult
         : isDeterministicReview && options.deterministicRejection
           ? buildDeterministicRejectionReviewPrompt({
               programSlug: options.programSlug,
+              programName: options.programName,
               project: options.project,
               audit: options.audit,
               failedBlockingChecks: options.deterministicRejection.failedBlockingChecks,
@@ -620,6 +646,7 @@ export async function runTriage(options: RunTriageOptions): Promise<TriageResult
             })
           : buildTriagePrompt({
               programSlug: options.programSlug,
+              programName: options.programName,
               project: options.project,
               audit: options.audit,
               demoRecipe: activeRecipe,
