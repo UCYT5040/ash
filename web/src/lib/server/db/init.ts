@@ -109,6 +109,21 @@ const SCHEMA_SQL = `
     payload_json TEXT NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS review_feedback (
+    program_slug TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    reviewer_id TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (program_slug, project_id, reviewer_id)
+  );
+
+  CREATE TABLE IF NOT EXISTS reviewer_preferences (
+    reviewer_id TEXT PRIMARY KEY,
+    payload_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS program_names (
     program_id TEXT PRIMARY KEY,
     name TEXT NOT NULL,

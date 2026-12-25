@@ -1,0 +1,374 @@
+import { Database } from 'bun:sqlite';
+import { describe, expect, test } from 'bun:test';
+import { drizzle } from 'drizzle-orm/bun-sqlite';
+import {
+	buildFeedbackRetriagePrompt,
+	getEffectiveStaticDisposition,
+	summarizeFeedbackAndChanges
+} from '../src/lib/feedback';
+import { sanitizeHtml } from '../src/lib/sanitize';
+import { CoordinatorService } from '../src/lib/server/coordinator';
+import { ensureSchema } from '../src/lib/server/db/init';
+import * as schema from '../src/lib/server/db/schema';
+import { upsertProgramNames } from '../src/lib/server/onboarding';
+import { loadReviewerPreferences, saveReviewerPreferences } from '../src/lib/server/preferences';
+import {
+	clearReviewFeedback,
+	loadReviewFeedback,
+	loadReviewLayoutData,
+	saveHumanReviewDraft,
+	saveReviewFeedback
+} from '../src/lib/server/review';
+
+function makeTestDb() {
+	const sqlite = new Database(':memory:');
+	ensureSchema(sqlite);
+	const db = drizzle(sqlite, { schema });
+	const now = new Date('2026-12-25T00:00:00.000Z');
+	db.insert(schema.user)
+		.values([
+			{
+				id: 'u-me',
+				name: 'Jeremiah',
+				email: 'me@example.com',
+				emailVerified: true,
+				slackId: 'U_ME',
+				createdAt: now,
+				updatedAt: now
+			},
+			{
+				id: 'u-other',
+				name: 'Other Reviewer',
+				email: 'other@example.com',
+				emailVerified: true,
+				slackId: 'U_OTHER',
+				createdAt: now,
+				updatedAt: now
+			}
+		])
+		.run();
+	return { sqlite, db, coordinator: new CoordinatorService(db), now };
+}
+
+describe('sanitizeHtml', () => {
+	test('strips dangerous tags, event handlers, and unsafe URL schemes while keeping safe markup', () => {
+		const dirty = `
+			<h1>Hello</h1>
+			<script>alert('xss')</script>
+			<iframe src="https://evil.example"></iframe>
+			<p onclick="evil()">Check <a href="javascript:alert(1)">bad</a> and <a href="https://example.com">good</a></p>
+			<img src="x" onerror="alert(2)" />
+			<pre><code>const x = 1;</code></pre>
+		`;
+		const clean = sanitizeHtml(dirty);
+		expect(clean).toContain('<h1>Hello</h1>');
+		expect(clean).toContain('<pre><code>const x = 1;</code></pre>');
+		expect(clean).toContain('href="https://example.com"');
+		expect(clean).toContain('rel="noopener noreferrer"');
+		expect(clean).not.toContain('<script');
+		expect(clean).not.toContain('alert(');
+		expect(clean).not.toContain('<iframe');
+		expect(clean).not.toContain('onclick=');
+		expect(clean).not.toContain('onerror=');
+		expect(clean).not.toContain('javascript:');
+	});
+});
+
+describe('review service', () => {
+	test('loadReviewLayoutData auto-claims unclaimed projects without stealing another reviewer claim', () => {
+		const { sqlite, db, coordinator, now } = makeTestDb();
+		try {
+			upsertProgramNames(db, { 'prog-a': 'Program Alpha' }, now);
+
+			const first = loadReviewLayoutData(
+				db,
+				{
+					userId: 'u-me',
+					reviewerId: 'U_ME',
+					programSlug: 'prog-a',
+					projectId: 'proj-1',
+					autoClaim: true
+				},
+				now
+			);
+			expect(first.programName).toBe('Program Alpha');
+			expect(first.snapshot.assignment.reviewerClaim?.reviewerId).toBe('U_ME');
+			expect(first.claimOwnerName).toBe('Jeremiah');
+
+			// Another reviewer opening the same project does NOT steal the claim.
+			const second = loadReviewLayoutData(
+				db,
+				{
+					userId: 'u-other',
+					reviewerId: 'U_OTHER',
+					programSlug: 'prog-a',
+					projectId: 'proj-1',
+					autoClaim: true
+				},
+				new Date(now.getTime() + 1_000)
+			);
+			expect(second.snapshot.assignment.reviewerClaim?.reviewerId).toBe('U_ME');
+			expect(second.claimOwnerName).toBe('Jeremiah');
+
+			// Re-verify coordinator snapshot exposes human review after saving draft.
+			coordinator.saveRecommendation({
+				recommendation: {
+					recommendationId: 'rec-1',
+					projectId: 'proj-1',
+					programSlug: 'prog-a',
+					commitSha: 'abc123',
+					sessionId: 'sess-1',
+					createdAt: now.toISOString(),
+					decision: 'approved',
+					confidence: 0.9,
+					summary: 'Solid app',
+					draftNote: 'Great work!',
+					internalNote: 'Clean repo',
+					demoExpectation: 'works',
+					flagDispositions: []
+				}
+			});
+
+			const accepted = saveHumanReviewDraft(
+				db,
+				{
+					programSlug: 'prog-a',
+					projectId: 'proj-1',
+					reviewerId: 'U_ME',
+					decision: 'approved',
+					note: 'Great work!',
+					audit: 'Clean repo'
+				},
+				new Date(now.getTime() + 2_000)
+			);
+			expect(accepted.status).toBe('accepted');
+
+			const overridden = saveHumanReviewDraft(
+				db,
+				{
+					programSlug: 'prog-a',
+					projectId: 'proj-1',
+					reviewerId: 'U_ME',
+					decision: 'changes',
+					note: 'Please fix the demo link.',
+					audit: 'Broken demo'
+				},
+				new Date(now.getTime() + 3_000)
+			);
+			expect(overridden.status).toBe('overridden');
+
+			const snap = coordinator.getProjectSnapshot('prog-a', 'proj-1');
+			expect(snap.latestHumanReview?.finalDecision).toBe('changes');
+			expect(snap.latestHumanReview?.editedDraft?.note).toBe('Please fix the demo link.');
+		} finally {
+			sqlite.close();
+		}
+	});
+
+	test('feedback persistence, ACP default dispositions, summary diffs, and multi-session snapshots', () => {
+		const { sqlite, db, coordinator, now } = makeTestDb();
+		try {
+			// Two sessions (one migrated from another reviewer).
+			db.insert(schema.acpSessions)
+				.values([
+					{
+						sessionId: 'sess-old',
+						acpSessionId: 'acp-old',
+						programSlug: 'prog-a',
+						projectId: 'proj-2',
+						ownerReviewerId: 'U_OTHER',
+						ownerDaemonId: 'd-other',
+						handedOffFromSessionId: null,
+						status: 'completed',
+						lastCommitSha: '1111111',
+						createdAt: now.toISOString(),
+						updatedAt: now.toISOString()
+					},
+					{
+						sessionId: 'sess-new',
+						acpSessionId: 'acp-new',
+						programSlug: 'prog-a',
+						projectId: 'proj-2',
+						ownerReviewerId: 'U_ME',
+						ownerDaemonId: 'd-me',
+						handedOffFromSessionId: 'sess-old',
+						status: 'completed',
+						lastCommitSha: '2222222',
+						createdAt: new Date(now.getTime() + 5_000).toISOString(),
+						updatedAt: new Date(now.getTime() + 5_000).toISOString()
+					}
+				])
+				.run();
+			coordinator.appendTranscript({
+				sessionId: 'sess-old',
+				entries: [
+					{ seq: 1, at: now.toISOString(), sessionId: 'sess-old', kind: 'user', content: 'Initial triage' }
+				]
+			});
+			const snap = coordinator.getProjectSnapshot('prog-a', 'proj-2');
+			expect(snap.sessions.map((s) => s.sessionId)).toEqual(['sess-new', 'sess-old']);
+			expect(snap.sessions[0]?.handedOffFromSessionId).toBe('sess-old');
+			expect(snap.sessions[1]?.entries).toHaveLength(1);
+
+			// Save and reload reviewer feedback.
+			const saved = saveReviewFeedback(
+				db,
+				{
+					programSlug: 'prog-a',
+					projectId: 'proj-2',
+					reviewerId: 'U_ME',
+					feedback: {
+						staticChecks: {
+							'readme-links': { disposition: 'uphold', comment: 'Link 404s for me too.' }
+						},
+						acpChecks: {
+							'ai-slop': { disposition: 'dismiss', comment: 'Looks hand-written.' }
+						},
+						demo: { outcome: 'broken', comment: 'Server crashes on startup.' },
+						overallComment: 'Please re-evaluate with the broken demo.'
+					}
+				},
+				now
+			);
+			const reloaded = loadReviewFeedback(db, {
+				programSlug: 'prog-a',
+				projectId: 'proj-2',
+				reviewerId: 'U_ME'
+			});
+			expect(reloaded.demo.outcome).toBe('broken');
+			expect(reloaded.staticChecks['readme-links']?.comment).toBe('Link 404s for me too.');
+
+			const rec = {
+				recommendationId: 'rec-2',
+				projectId: 'proj-2',
+				programSlug: 'prog-a',
+				commitSha: '2222222',
+				sessionId: 'sess-new',
+				createdAt: now.toISOString(),
+				decision: 'approved' as const,
+				summary: 'Looks fine',
+				draftNote: 'Approved!',
+				demoExpectation: 'works' as const,
+				flagDispositions: [
+					{ checkId: 'readme-links', action: 'dismiss' as const, reason: 'Flaky host' }
+				]
+			};
+
+			// Effective disposition defaults to ACP when human hasn't overridden, and uses human override when set.
+			expect(getEffectiveStaticDisposition('other-flag', saved, rec)).toEqual({
+				disposition: 'uphold',
+				source: 'default'
+			});
+			expect(
+				getEffectiveStaticDisposition('readme-links', { ...saved, staticChecks: {} }, rec)
+			).toEqual({
+				disposition: 'dismiss',
+				source: 'acp'
+			});
+			expect(getEffectiveStaticDisposition('readme-links', saved, rec)).toEqual({
+				disposition: 'uphold',
+				source: 'human'
+			});
+
+			const summaryItems = summarizeFeedbackAndChanges({
+				basePath: '/review/prog-a/proj-2',
+				feedback: saved,
+				audit: {
+					projectId: 'proj-2',
+					programSlug: 'prog-a',
+					commitSha: '2222222',
+					auditedAt: now.toISOString(),
+					auditedBy: 'me',
+					sandboxMode: 'container',
+					checks: [
+						{
+							checkId: 'readme-links',
+							title: 'README links work',
+							status: 'warn',
+							severity: 'warning',
+							tier: 'static',
+							summary: '1 dead link',
+							durationMs: 10
+						}
+					],
+					demoRecipe: null,
+					artifacts: []
+				},
+				acpChecks: [{ checkId: 'ai-slop', status: 'warn', summary: 'Generic template' }],
+				recommendation: rec,
+				humanReview: {
+					recommendationId: 'rec-2',
+					projectId: 'proj-2',
+					programSlug: 'prog-a',
+					reviewerId: 'U_ME',
+					status: 'overridden',
+					updatedAt: now.toISOString(),
+					finalDecision: 'changes',
+					editedDraft: { note: 'Please fix the crash.' }
+				}
+			});
+			expect(summaryItems.map((i) => i.id)).toContain('static:readme-links');
+			expect(summaryItems.map((i) => i.id)).toContain('acp:ai-slop');
+			expect(summaryItems.map((i) => i.id)).toContain('demo:feedback');
+			expect(summaryItems.map((i) => i.id)).toContain('decision:verdict');
+			expect(summaryItems.map((i) => i.id)).toContain('decision:note');
+
+			const prompt = buildFeedbackRetriagePrompt({
+				summaryItems,
+				overallComment: saved.overallComment
+			});
+			expect(prompt).toContain('README links work');
+			expect(prompt).toContain('ai-slop');
+			expect(prompt).toContain('Server crashes on startup.');
+			expect(prompt).toContain('Please re-evaluate with the broken demo.');
+
+			clearReviewFeedback(db, { programSlug: 'prog-a', projectId: 'proj-2', reviewerId: 'U_ME' });
+			expect(
+				loadReviewFeedback(db, { programSlug: 'prog-a', projectId: 'proj-2', reviewerId: 'U_ME' })
+					.overallComment
+			).toBe('');
+		} finally {
+			sqlite.close();
+		}
+	});
+
+	test('reviewer preferences return defaults and persist customized reject messages', () => {
+		const { sqlite, db, now } = makeTestDb();
+		try {
+			const defaults = loadReviewerPreferences(db, 'U_NEW');
+			expect(defaults.rejectMessages.rejectionLeadIn).toBe('Hi,');
+			expect(defaults.rejectMessages.changesLeadIn).toBe('Hi,');
+			expect(defaults.rejectMessages.joinStyle).toBe('bullets');
+			expect(defaults.rejectMessages.checkMessages['readme-exists']).toBe('Please add a README!');
+
+			saveReviewerPreferences(
+				db,
+				'U_NEW',
+				{
+					rejectMessages: {
+						...defaults.rejectMessages,
+						rejectionLeadIn: 'Hey!',
+						joinStyle: 'spaces',
+						checkMessages: {
+							...defaults.rejectMessages.checkMessages,
+							'readme-exists': 'Add a README before reshipping!'
+						}
+					}
+				},
+				now
+			);
+
+			const reloaded = loadReviewerPreferences(db, 'U_NEW');
+			expect(reloaded.rejectMessages.rejectionLeadIn).toBe('Hey!');
+			expect(reloaded.rejectMessages.joinStyle).toBe('spaces');
+			expect(reloaded.rejectMessages.checkMessages['readme-exists']).toBe(
+				'Add a README before reshipping!'
+			);
+			expect(reloaded.rejectMessages.checkMessages['source-code']).toBe(
+				defaults.rejectMessages.checkMessages['source-code']
+			);
+		} finally {
+			sqlite.close();
+		}
+	});
+});

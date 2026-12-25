@@ -1,4 +1,16 @@
-import type { AriProgramQueue } from '@ash/shared';
+import type {
+	AcpAvailableCommand,
+	AcpSession,
+	AriProgramQueue,
+	AriProject,
+	AriProjectReadme,
+	AuditBundle,
+	CheckEvidence,
+	DemoRecipe,
+	DemoState,
+	Recommendation,
+	TranscriptEntry
+} from '@ash/shared';
 
 export class DaemonClientError extends Error {
 	readonly status?: number;
@@ -362,7 +374,7 @@ export interface AriQueueResponse {
 
 export interface DaemonJobSummary {
 	id: string;
-	kind: 'check' | 'triage';
+	kind: 'check' | 'triage' | 'chat';
 	source: 'manual' | 'background';
 	programSlug: string;
 	projectId: string;
@@ -405,9 +417,192 @@ export function listDaemonJobs(
 export function startTriageJob(
 	baseUrl: string,
 	token: string,
-	body: { programSlug: string; projectId: string; takeover?: boolean }
+	body: { programSlug: string; projectId: string; takeover?: boolean; fresh?: boolean; feedbackPrompt?: string }
 ): Promise<{ ok: true; job: DaemonJobSummary }> {
 	return daemonFetch<{ ok: true; job: DaemonJobSummary }>(baseUrl, '/api/triage/run', {
+		method: 'POST',
+		token,
+		body
+	});
+}
+
+export interface AcpCheckResultRecord {
+	sessionId: string;
+	checkId: string;
+	status: 'pass' | 'fail' | 'warn' | 'skip' | 'error';
+	severity: 'info' | 'warning' | 'blocker';
+	summary: string;
+	evidence?: CheckEvidence[];
+	updatedAt: string;
+}
+
+export type AcpSessionWithEntries = AcpSession & { entries: TranscriptEntry[] };
+
+export interface AcpSessionsResponse {
+	program: string;
+	projectId: string;
+	configured: { provider: string; model: string } | null;
+	sandboxBackend: string;
+	availableCommands: AcpAvailableCommand[];
+	sessions: AcpSessionWithEntries[];
+}
+
+export interface AcpStreamEvent {
+	kind: 'chunk' | 'tool' | 'status' | 'commands' | 'done' | 'error';
+	programSlug: string;
+	projectId: string;
+	sessionId?: string;
+	text: string;
+	commands?: AcpAvailableCommand[];
+}
+
+export function probeAcpCommands(
+	baseUrl: string,
+	token: string,
+	body: { programSlug: string; projectId: string }
+): Promise<{ ok: true; availableCommands: AcpAvailableCommand[] }> {
+	return daemonFetch<{ ok: true; availableCommands: AcpAvailableCommand[] }>(
+		baseUrl,
+		'/api/acp/commands',
+		{
+			method: 'POST',
+			token,
+			body
+		}
+	);
+}
+
+export function getAcpSessions(
+	baseUrl: string,
+	token: string,
+	program: string,
+	id: string,
+	signal?: AbortSignal
+): Promise<AcpSessionsResponse> {
+	const qs = new URLSearchParams({ program, id });
+	return daemonFetch<AcpSessionsResponse>(baseUrl, `/api/acp/sessions?${qs.toString()}`, {
+		token,
+		signal
+	});
+}
+
+export function sendAcpChat(
+	baseUrl: string,
+	token: string,
+	body: {
+		programSlug: string;
+		projectId: string;
+		message: string;
+		fresh?: boolean;
+		takeover?: boolean;
+	}
+): Promise<{ ok: true; job: DaemonJobSummary }> {
+	return daemonFetch<{ ok: true; job: DaemonJobSummary }>(baseUrl, '/api/acp/chat', {
+		method: 'POST',
+		token,
+		body
+	});
+}
+
+export interface AriProjectResponse {
+	program: string;
+	projectId: string;
+	ariBaseUrl: string;
+	project: AriProject;
+	localAudit: AuditBundle | null;
+	localRecommendation: Recommendation | null;
+	demoRecipe: DemoRecipe | null;
+	acpChecks: AcpCheckResultRecord[];
+}
+
+export interface AriReadmeResponse {
+	program: string;
+	projectId: string;
+	readme: AriProjectReadme;
+}
+
+export interface DemoRecordSummary {
+	programSlug: string;
+	projectId: string;
+	state: DemoState;
+	updatedAt?: string;
+}
+
+export function getAriProject(
+	baseUrl: string,
+	token: string,
+	program: string,
+	id: string,
+	signal?: AbortSignal
+): Promise<AriProjectResponse> {
+	const qs = new URLSearchParams({ program, id });
+	return daemonFetch<AriProjectResponse>(baseUrl, `/api/ari/project?${qs.toString()}`, {
+		token,
+		signal
+	});
+}
+
+export function getAriReadme(
+	baseUrl: string,
+	token: string,
+	program: string,
+	id: string,
+	signal?: AbortSignal
+): Promise<AriReadmeResponse> {
+	const qs = new URLSearchParams({ program, id });
+	return daemonFetch<AriReadmeResponse>(baseUrl, `/api/ari/readme?${qs.toString()}`, {
+		token,
+		signal
+	});
+}
+
+export function startCheckJob(
+	baseUrl: string,
+	token: string,
+	body: { programSlug: string; projectId: string; noCache?: boolean }
+): Promise<{ ok: true; job: DaemonJobSummary }> {
+	return daemonFetch<{ ok: true; job: DaemonJobSummary }>(baseUrl, '/api/checks/run', {
+		method: 'POST',
+		token,
+		body
+	});
+}
+
+export function listDemos(
+	baseUrl: string,
+	token: string,
+	signal?: AbortSignal
+): Promise<{ demos: DemoRecordSummary[] }> {
+	return daemonFetch<{ demos: DemoRecordSummary[] }>(baseUrl, '/api/demos', { token, signal });
+}
+
+export function startDemo(
+	baseUrl: string,
+	token: string,
+	body: {
+		programSlug: string;
+		projectId: string;
+		launchMode?: 'browser' | 'terminal' | 'gui' | 'none';
+		url?: string;
+		command?: string;
+		browser?: 'default' | 'chromium';
+		sandbox?: 'auto' | 'podman' | 'docker' | 'bottles' | 'host';
+		bottleName?: string;
+	}
+): Promise<{ ok: true; demo: DemoRecordSummary; note: string | null }> {
+	return daemonFetch<{ ok: true; demo: DemoRecordSummary; note: string | null }>(
+		baseUrl,
+		'/api/demos/start',
+		{ method: 'POST', token, body }
+	);
+}
+
+export function stopDemo(
+	baseUrl: string,
+	token: string,
+	body: { programSlug: string; projectId: string }
+): Promise<{ ok: true; demo: DemoRecordSummary }> {
+	return daemonFetch<{ ok: true; demo: DemoRecordSummary }>(baseUrl, '/api/demos/stop', {
 		method: 'POST',
 		token,
 		body
@@ -419,6 +614,8 @@ export function subscribeDaemonEvents(
 	token: string,
 	handlers: {
 		onJob?: (job: DaemonJobSummary) => void;
+		onDemo?: (record: DemoRecordSummary) => void;
+		onAcp?: (event: AcpStreamEvent) => void;
 		onCoordinatorEvent?: (event: unknown) => void;
 		onError?: () => void;
 	}
@@ -463,6 +660,10 @@ export function subscribeDaemonEvents(
 						const payload = JSON.parse(dataLines.join('\n')) as unknown;
 						if (eventName === 'job') {
 							handlers.onJob?.(payload as DaemonJobSummary);
+						} else if (eventName === 'demo') {
+							handlers.onDemo?.(payload as DemoRecordSummary);
+						} else if (eventName === 'acp') {
+							handlers.onAcp?.(payload as AcpStreamEvent);
 						} else if (eventName === 'coordinator.event') {
 							handlers.onCoordinatorEvent?.(payload);
 						}

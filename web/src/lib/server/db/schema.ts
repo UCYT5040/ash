@@ -134,6 +134,24 @@ export const humanReviews = sqliteTable('human_reviews', {
 	payloadJson: text('payload_json').notNull()
 });
 
+export const reviewFeedback = sqliteTable(
+	'review_feedback',
+	{
+		programSlug: text('program_slug').notNull(),
+		projectId: text('project_id').notNull(),
+		reviewerId: text('reviewer_id').notNull(),
+		payloadJson: text('payload_json').notNull(),
+		updatedAt: text('updated_at').notNull()
+	},
+	(table) => [primaryKey({ columns: [table.programSlug, table.projectId, table.reviewerId] })]
+);
+
+export const reviewerPreferences = sqliteTable('reviewer_preferences', {
+	reviewerId: text('reviewer_id').primaryKey(),
+	payloadJson: text('payload_json').notNull(),
+	updatedAt: text('updated_at').notNull()
+});
+
 export const programNames = sqliteTable('program_names', {
 	programId: text('program_id').primaryKey(),
 	name: text('name').notNull(),

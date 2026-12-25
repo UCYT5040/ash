@@ -1,4 +1,4 @@
-import { and, desc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq } from 'drizzle-orm';
 import {
 	AcpSessionSchema,
 	AuditBundleSchema,
@@ -889,14 +889,34 @@ export class CoordinatorService {
 			.where(and(eq(audits.programSlug, programSlug), eq(audits.projectId, projectId)))
 			.orderBy(desc(audits.auditedAt))
 			.get();
-		const sessionRow = this.db
+		const sessionRows = this.db
 			.select()
 			.from(acpSessions)
 			.where(
 				and(eq(acpSessions.programSlug, programSlug), eq(acpSessions.projectId, projectId))
 			)
-			.orderBy(desc(acpSessions.updatedAt))
-			.get();
+			.orderBy(desc(acpSessions.createdAt))
+			.all();
+		const sessionRow = sessionRows[0] ?? null;
+		const sessions = sessionRows.map((s) => {
+			const entries = this.db
+				.select()
+				.from(acpTranscripts)
+				.where(eq(acpTranscripts.sessionId, s.sessionId))
+				.orderBy(asc(acpTranscripts.seq))
+				.all()
+				.map((t) =>
+					TranscriptEntrySchema.parse({
+						seq: t.seq,
+						at: t.at,
+						sessionId: t.sessionId,
+						kind: t.kind,
+						content: t.content,
+						...(t.metadataJson ? { metadata: JSON.parse(t.metadataJson) } : {})
+					})
+				);
+			return { ...rowToSession(s), entries };
+		});
 		const recRow = this.db
 			.select()
 			.from(recommendations)
@@ -908,6 +928,14 @@ export class CoordinatorService {
 			)
 			.orderBy(desc(recommendations.createdAt))
 			.get();
+		const humanReviewRow = this.db
+			.select()
+			.from(humanReviews)
+			.where(
+				and(eq(humanReviews.programSlug, programSlug), eq(humanReviews.projectId, projectId))
+			)
+			.orderBy(desc(humanReviews.updatedAt))
+			.get();
 
 		const latestAudit: AuditBundle | null = auditRow
 			? AuditBundleSchema.parse(JSON.parse(auditRow.bundleJson))
@@ -915,12 +943,17 @@ export class CoordinatorService {
 		const latestRecommendation: Recommendation | null = recRow
 			? RecommendationSchema.parse(JSON.parse(recRow.payloadJson))
 			: null;
+		const latestHumanReview: HumanReview | null = humanReviewRow
+			? HumanReviewSchema.parse(JSON.parse(humanReviewRow.payloadJson))
+			: null;
 
 		return {
 			assignment,
 			latestAudit,
 			latestSession: sessionRow ? rowToSession(sessionRow) : null,
-			latestRecommendation
+			sessions,
+			latestRecommendation,
+			latestHumanReview
 		};
 	}
 }
