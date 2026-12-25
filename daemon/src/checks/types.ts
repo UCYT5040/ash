@@ -64,6 +64,7 @@ export interface CheckDefinition {
   readonly tier: CheckTier;
   readonly severity: CheckSeverity;
   readonly requires?: readonly CheckRequirement[];
+  readonly optionalRequires?: readonly CheckRequirement[];
   run(ctx: CheckContext): Promise<CheckOutcome> | CheckOutcome;
 }
 

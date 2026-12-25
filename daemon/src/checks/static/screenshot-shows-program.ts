@@ -52,6 +52,7 @@ export const screenshotShowsProgramCheck = defineCheck({
     "Statically rejects non-image and animated screenshots (videos, GIFs, APNGs, documents), then uses a configured decision provider (Jev or Gemini Decisions) to verify the submission screenshot shows the working program (code is allowed if the program is also shown working).",
   tier: "static",
   severity: "blocker",
+  optionalRequires: ["decisions"],
   async run({ project, decisions, decisionsReason, signal }) {
     const screenshotUrl = project.ship.thumbnailUrl?.trim();
     if (!screenshotUrl) {

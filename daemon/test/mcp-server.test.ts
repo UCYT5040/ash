@@ -96,38 +96,90 @@ describe("acp/mcp-server", () => {
       const listed = await client.listTools();
       const names = listed.tools.map((t) => t.name).sort();
       expect(names).toEqual([
+        "get_review_guidelines",
         "get_submission_context",
         "list_repo_files",
         "read_repo_file",
         "record_acp_check",
+        "record_acp_checks",
         "report_static_check_gap",
         "run_command",
         "save_browser_script",
+        "search_repo",
         "set_demo_recipe",
         "submit_recommendation",
       ]);
 
       const ctxRes = parseToolText(
         await client.callTool({ name: "get_submission_context", arguments: {} }),
-      ) as { demoRecipeGuidance: string; acpChecks: Array<{ id: string }> };
+      ) as { demoRecipeGuidance: string; acpChecks: Array<{ id: string; instructions: string }> };
       expect(ctxRes.demoRecipeGuidance).toContain("Do NOT spend extra steps");
       expect(ctxRes.acpChecks.some((c) => c.id === "ai-slop")).toBe(true);
+
+      const guideRes = parseToolText(
+        await client.callTool({ name: "get_review_guidelines", arguments: {} }),
+      ) as { reviewGuide: string; styleProfile: unknown };
+      expect(guideRes.reviewGuide).toContain("Program Review & Justification Guide");
 
       const filesRes = parseToolText(
         await client.callTool({ name: "list_repo_files", arguments: {} }),
       ) as { files: string[] };
       expect(filesRes.files).toEqual(["README.md", "main.py"]);
 
+      const searchRes = parseToolText(
+        await client.callTool({ name: "search_repo", arguments: { query: "print" } }),
+      ) as { totalMatches: number; matches: Array<{ file: string; line: number; text: string }> };
+      expect(searchRes.totalMatches).toBe(1);
+      expect(searchRes.matches[0]?.file).toBe("main.py");
+      expect(searchRes.matches[0]?.line).toBe(1);
+
       const readRes = parseToolText(
         await client.callTool({ name: "read_repo_file", arguments: { path: "README.md" } }),
-      ) as { content: string };
+      ) as { content: string; totalLines: number; startLine: number; endLine: number };
       expect(readRes.content).toBe("# Demo Repo\n");
+      expect(readRes.totalLines).toBe(2);
+      expect(readRes.startLine).toBe(1);
+
+      const sliceRes = parseToolText(
+        await client.callTool({
+          name: "read_repo_file",
+          arguments: { path: "README.md", startLine: 1, endLine: 1 },
+        }),
+      ) as { content: string; truncated: boolean };
+      expect(sliceRes.content).toBe("# Demo Repo");
+      expect(sliceRes.truncated).toBe(true);
 
       const cmdRes = parseToolText(
         await client.callTool({ name: "run_command", arguments: { command: "echo sandbox-ok" } }),
       ) as { exitCode: number; stdout: string };
       expect(cmdRes.exitCode).toBe(0);
       expect(cmdRes.stdout.trim()).toBe("sandbox-ok");
+
+      const bigCmdRes = parseToolText(
+        await client.callTool({
+          name: "run_command",
+          arguments: { command: "printf 'A%.0s' {1..20000}" },
+        }),
+      ) as { exitCode: number; stdout: string; outputTruncated?: boolean };
+      expect(bigCmdRes.exitCode).toBe(0);
+      expect(bigCmdRes.outputTruncated).toBe(true);
+      expect(bigCmdRes.stdout).toContain("bytes truncated");
+
+      const batchRes = parseToolText(
+        await client.callTool({
+          name: "record_acp_checks",
+          arguments: {
+            checks: [
+              { checkId: "ai-slop", status: "pass", summary: "Clean handcrafted repo." },
+              { checkId: "school-work", status: "pass", summary: "Not coursework." },
+            ],
+          },
+        }),
+      ) as { ok: boolean; recorded: number; missingAcpChecks: string[] };
+      expect(batchRes.ok).toBe(true);
+      expect(batchRes.recorded).toBe(2);
+      expect(batchRes.missingAcpChecks).not.toContain("ai-slop");
+      expect(batchRes.missingAcpChecks).not.toContain("school-work");
 
       await client.callTool({
         name: "set_demo_recipe",
@@ -157,7 +209,11 @@ describe("acp/mcp-server", () => {
           summary: "Personal hobby project.",
         },
       });
-      expect(acpStore.getAcpCheckResults("sess_1")[0]?.checkId).toBe("paid-work");
+      expect(acpStore.getAcpCheckResults("sess_1").map((r) => r.checkId)).toEqual([
+        "ai-slop",
+        "paid-work",
+        "school-work",
+      ]);
 
       const recRes = parseToolText(
         await client.callTool({
@@ -172,8 +228,9 @@ describe("acp/mcp-server", () => {
         }),
       ) as { ok: boolean; recommendationId: string; missingAcpChecks?: string[] };
       expect(recRes.ok).toBe(true);
-      expect(recRes.missingAcpChecks).toContain("ai-slop");
+      expect(recRes.missingAcpChecks).toContain("repeat-project");
       expect(recRes.missingAcpChecks).not.toContain("paid-work");
+      expect(recRes.missingAcpChecks).not.toContain("ai-slop");
       expect(acpStore.getLatestRecommendation("prog_1", "sub_1")?.recommendationId).toBe(
         recRes.recommendationId,
       );

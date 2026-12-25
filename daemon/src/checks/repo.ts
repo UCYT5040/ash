@@ -161,6 +161,7 @@ function resolveInsideRepo(repoRoot: string, relativePath: string): string {
 
 export function createRepoHandle(repoPath: string, url: string, commitSha: string): RepoHandle {
   const resolvedRoot = path.resolve(repoPath);
+  let cachedFilesPromise: Promise<string[]> | null = null;
   return {
     path: resolvedRoot,
     url,
@@ -180,14 +181,20 @@ export function createRepoHandle(repoPath: string, url: string, commitSha: strin
       return await readFile(target, "utf8");
     },
     async listFiles(options) {
-      const result = await runGit(["ls-files", "-z"], {
-        cwd: resolvedRoot,
-        signal: options?.signal,
-      });
-      if (!result.stdout) {
-        return [];
+      if (!cachedFilesPromise) {
+        cachedFilesPromise = runGit(["ls-files", "-z"], {
+          cwd: resolvedRoot,
+          signal: options?.signal,
+        })
+          .then((result) =>
+            result.stdout ? result.stdout.split("\0").filter((entry) => entry.length > 0) : [],
+          )
+          .catch((err) => {
+            cachedFilesPromise = null;
+            throw err;
+          });
       }
-      return result.stdout.split("\0").filter((entry) => entry.length > 0);
+      return [...(await cachedFilesPromise)];
     },
   };
 }

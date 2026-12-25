@@ -283,4 +283,19 @@ describe("audit/sqlite-store", () => {
     expect(loaded?.auditedBy).toBe("second@example.com");
     store2.close();
   });
+
+  test("deleteForProject and clearAll remove scoped or all audit records", () => {
+    const store = createSqliteAuditStore(":memory:");
+    try {
+      store.save(makeRecord({ fingerprint: "fp_1", projectId: "sub_1", bundle: { ...makeRecord().bundle, projectId: "sub_1" } }));
+      store.save(makeRecord({ fingerprint: "fp_2", projectId: "sub_2", bundle: { ...makeRecord().bundle, projectId: "sub_2" } }));
+      expect(store.deleteForProject("prog_1", "sub_1")).toBe(1);
+      expect(store.getByFingerprint("fp_1")).toBeNull();
+      expect(store.getByFingerprint("fp_2")).not.toBeNull();
+      expect(store.clearAll()).toBe(1);
+      expect(store.list({ includePartial: true })).toHaveLength(0);
+    } finally {
+      store.close();
+    }
+  });
 });

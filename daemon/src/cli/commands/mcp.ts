@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import type { AriProject, ReviewerStyleProfile } from "@ash/shared";
 import type { Command } from "commander";
 import { runStdioMcpServer } from "../../acp/mcp-server";
 import { openLocalRepo } from "../../checks/repo";
@@ -19,6 +21,8 @@ interface McpCommandOptions {
   repo?: string;
   sandbox?: string;
   bottle?: string;
+  projectFile?: string;
+  guidelinesFile?: string;
   offline?: boolean;
 }
 
@@ -47,6 +51,8 @@ export function registerMcpCommand(
     .option("--repo <localPath>", "local repository checkout path")
     .option("--sandbox <backend>", "CommandRunner backend: auto, podman, docker, bottles, or host")
     .option("--bottle <name>", "Bottles bottle name (for --sandbox bottles)")
+    .option("--project-file <path>", "read pre-fetched AriProject JSON from disk instead of fetching live")
+    .option("--guidelines-file <path>", "read reviewGuide and styleProfile JSON snapshot from disk")
     .option("--offline", "skip fetching live Ari project metadata")
     .action(async (opts: McpCommandOptions) => {
       const ctx = getContext();
@@ -59,8 +65,18 @@ export function registerMcpCommand(
         repo = await openLocalRepo(opts.repo);
       }
 
-      let project = null;
-      if (!opts.offline) {
+      let project: AriProject | null = null;
+      if (opts.projectFile) {
+        try {
+          const raw = await readFile(opts.projectFile, "utf8");
+          project = JSON.parse(raw) as AriProject;
+        } catch (err) {
+          ctx.output.warn(
+            `Could not read --project-file "${opts.projectFile}": ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+      if (!project && !opts.offline) {
         try {
           const adapter = await ctx.getAriAdapter();
           project = await adapter.getProject(opts.program, opts.project);
@@ -68,6 +84,22 @@ export function registerMcpCommand(
           ctx.output.warn(
             `Could not fetch live Ari project metadata: ${err instanceof Error ? err.message : String(err)}`,
           );
+        }
+      }
+
+      let reviewGuide: string | undefined;
+      let styleProfile: ReviewerStyleProfile | null | undefined;
+      if (opts.guidelinesFile) {
+        try {
+          const raw = await readFile(opts.guidelinesFile, "utf8");
+          const parsed = JSON.parse(raw) as {
+            reviewGuide?: string;
+            styleProfile?: ReviewerStyleProfile | null;
+          };
+          reviewGuide = parsed.reviewGuide;
+          styleProfile = parsed.styleProfile;
+        } catch {
+          // Non-fatal; falls back to default review guide.
         }
       }
 
@@ -128,6 +160,8 @@ export function registerMcpCommand(
           auditStore,
           acpStore,
           browserScriptStore,
+          reviewGuide,
+          styleProfile,
           coordinatorClient: coordRes?.client ?? null,
         });
       } catch (err) {

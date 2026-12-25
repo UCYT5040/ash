@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { unlink, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import {
   DEFAULT_REVIEW_GUIDE_MARKDOWN,
   type AcpAvailableCommand,
@@ -114,10 +117,10 @@ export function buildTriagePrompt(input: BuildTriagePromptInput): string {
     `Execution sandbox: ${runnerBackend ? `ASH MCP run_command uses "${runnerBackend}"` : "No sandboxed CommandRunner available"}. Prefer ASH MCP tools (get_submission_context, list_repo_files, read_repo_file, run_command). Any command outside a Podman/Docker/Bottle sandbox will prompt the human reviewer for permission.`,
     "",
     "Required workflow:",
-    "1. Call `get_submission_context` to inspect full Ari metadata, warnings, pastProjects, fileHours, commits, and ACP check instructions.",
-    "2. Inspect the repository files (and run sandboxed checks only if helpful).",
+    "1. Call `get_submission_context` to inspect compact Ari metadata, warnings, pastProjects, fileHours, commits, and ACP check instructions.",
+    "2. Inspect repository files efficiently (use `search_repo` to locate code and `read_repo_file` with `startLine`/`endLine` instead of reading whole large files; run sandboxed checks only if helpful).",
     "3. Only call `set_demo_recipe` if the detected DemoRecipe is missing, wrong, or low-confidence. Only call `save_browser_script` if a helper script genuinely speeds up testing (e.g. skipping an artificial wait timer).",
-    `4. Fulfill ALL ${ACP_CHECK_SPECS.length} ACP checks by calling \`record_acp_check\` for each one:`,
+    `4. Fulfill ALL ${ACP_CHECK_SPECS.length} ACP checks in ONE batch call to \`record_acp_checks\`:`,
     ...acpLines,
     "5. Call `submit_recommendation` ONCE with your final immutable recommendation:",
     "   - Recommend `approved` with a clear justification (or `changes`/`rejected` if blocking issues warrant it).",
@@ -127,6 +130,7 @@ export function buildTriagePrompt(input: BuildTriagePromptInput): string {
     "   - `flagDispositions`: cover any failed/warning static checks or Ari flags (explain clearly; never casually dismiss Ari flags).",
     "   - `deflateSeconds` and `deflationReason`: suggest specific commit/lapse deflation reasoning if hours appear inflated (weighing art/assets and overall quality).",
     "6. If you encounter a repeatable issue that should have been handled by a static check (or a human asks you to adjust something a static check could reasonably catch — skip hyper-niche edge cases), call `report_static_check_gap` briefly and immediately continue your review.",
+    "7. The Program Review & Justification Guide and Reviewer Writing Style Profile are provided ONCE below; call `get_review_guidelines` later in the session if you ever need to re-read them.",
     "",
     input.reviewGuide?.trim() || DEFAULT_REVIEW_GUIDE_MARKDOWN,
   ];
@@ -241,7 +245,7 @@ export function buildMissingChecksFollowUpPrompt(
   const parts: string[] = [];
   if (missingCheckIds.length > 0) {
     parts.push(
-      `You have not yet recorded all required ACP checks. Please call \`record_acp_check\` for each missing check ID:\n${missingCheckIds.map((id) => `- ${id}`).join("\n")}`,
+      `You have not yet recorded all required ACP checks. Please call \`record_acp_checks\` once with all missing check IDs:\n${missingCheckIds.map((id) => `- ${id}`).join("\n")}`,
     );
   }
   if (needsRecommendation) {
@@ -271,6 +275,7 @@ export interface RunTriageOptions {
   configPathOverride?: string;
   forceFresh?: boolean;
   timeoutMs?: number;
+  signal?: AbortSignal;
   remoteHandoffTranscript?: TranscriptEntry[];
   feedbackPrompt?: string;
   reviewGuide?: string;
@@ -326,7 +331,20 @@ function buildMcpEnv(configPathOverride?: string): AcpMcpServerEnv[] {
   return env;
 }
 
-function buildMcpArgs(options: RunTriageOptions, sessionId: string): string[] {
+function buildMcpArgs(
+  options: {
+    mcpScriptPath: string;
+    configPathOverride?: string;
+    programSlug: string;
+    project: AriProject;
+    commitSha: string;
+    repoPath: string | null;
+    sandboxBackend: string | null;
+    bottleName?: string;
+  },
+  sessionId: string,
+  extraFiles: { projectFile?: string; guidelinesFile?: string } = {},
+): string[] {
   const args: string[] = [options.mcpScriptPath];
   if (options.configPathOverride) {
     args.push("--config", options.configPathOverride);
@@ -351,7 +369,41 @@ function buildMcpArgs(options: RunTriageOptions, sessionId: string): string[] {
   if (options.bottleName) {
     args.push("--bottle", options.bottleName);
   }
+  if (extraFiles.projectFile) {
+    args.push("--project-file", extraFiles.projectFile);
+  }
+  if (extraFiles.guidelinesFile) {
+    args.push("--guidelines-file", extraFiles.guidelinesFile);
+  }
   return args;
+}
+
+async function writeMcpTempFiles(
+  sessionId: string,
+  project: AriProject,
+  guidelines?: { reviewGuide?: string; styleProfile?: ReviewerStyleProfile | null },
+): Promise<{ projectFile: string; guidelinesFile?: string; cleanup: () => Promise<void> }> {
+  const suffix = `${sessionId}-${randomUUID().slice(0, 8)}`;
+  const projectFile = path.join(os.tmpdir(), `ash-mcp-project-${suffix}.json`);
+  await writeFile(projectFile, JSON.stringify(project), { encoding: "utf8", mode: 0o600 });
+
+  let guidelinesFile: string | undefined;
+  if (guidelines && (guidelines.reviewGuide || guidelines.styleProfile)) {
+    guidelinesFile = path.join(os.tmpdir(), `ash-mcp-guidelines-${suffix}.json`);
+    await writeFile(guidelinesFile, JSON.stringify(guidelines), {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+  }
+
+  return {
+    projectFile,
+    ...(guidelinesFile ? { guidelinesFile } : {}),
+    async cleanup() {
+      await unlink(projectFile).catch(() => {});
+      if (guidelinesFile) await unlink(guidelinesFile).catch(() => {});
+    },
+  };
 }
 
 export async function runTriage(options: RunTriageOptions): Promise<TriageResult> {
@@ -437,6 +489,7 @@ export async function runTriage(options: RunTriageOptions): Promise<TriageResult
         options.onToolUpdate?.(summary);
       },
       onAvailableCommands(commands) {
+        options.acpStore.saveProviderCommands(options.provider, commands);
         options.acpStore.saveAvailableCommands(
           options.programSlug,
           options.project.ship.id,
@@ -451,15 +504,32 @@ export async function runTriage(options: RunTriageOptions): Promise<TriageResult
   let resumed = false;
   let handedOff = shouldHandoff;
   let followUpSent = false;
+  let tempFiles: Awaited<ReturnType<typeof writeMcpTempFiles>> | null = null;
+  const onAbort = () => {
+    void client.close();
+  };
+  if (options.signal?.aborted) {
+    throw options.signal.reason instanceof Error
+      ? options.signal.reason
+      : new Error("Cancelled by reviewer.");
+  }
+  options.signal?.addEventListener("abort", onAbort, { once: true });
 
   try {
     options.onStatus?.(`Starting ${detected.label} ACP (${options.model})...`);
+    tempFiles = await writeMcpTempFiles(sessionId, options.project, {
+      reviewGuide: options.reviewGuide,
+      styleProfile: options.styleProfile ?? null,
+    });
     const init = await client.initialize();
     const mcpServers: AcpMcpServerConfig[] = [
       {
         name: "ash",
         command: process.execPath,
-        args: buildMcpArgs(options, sessionId),
+        args: buildMcpArgs(options, sessionId, {
+          projectFile: tempFiles.projectFile,
+          guidelinesFile: tempFiles.guidelinesFile,
+        }),
         env: buildMcpEnv(options.configPathOverride),
       },
     ];
@@ -497,7 +567,10 @@ export async function runTriage(options: RunTriageOptions): Promise<TriageResult
             updatedAt: new Date().toISOString(),
           });
           // Re-build MCP server args with the new sessionId.
-          mcpServers[0]!.args = buildMcpArgs(options, sessionId);
+          mcpServers[0]!.args = buildMcpArgs(options, sessionId, {
+            projectFile: tempFiles.projectFile,
+            guidelinesFile: tempFiles.guidelinesFile,
+          });
         }
       }
     }
@@ -655,7 +728,9 @@ export async function runTriage(options: RunTriageOptions): Promise<TriageResult
     });
     throw err;
   } finally {
+    options.signal?.removeEventListener("abort", onAbort);
     await client.close();
+    await tempFiles?.cleanup();
   }
 }
 
@@ -674,6 +749,7 @@ export interface RunAcpChatOptions {
   configPathOverride?: string;
   forceFresh?: boolean;
   timeoutMs?: number;
+  signal?: AbortSignal;
   remoteHandoffTranscript?: TranscriptEntry[];
   acpStore: AcpStore;
   mcpScriptPath: string;
@@ -776,6 +852,7 @@ export async function runAcpChatTurn(options: RunAcpChatOptions): Promise<AcpCha
         options.onToolUpdate?.(summary);
       },
       onAvailableCommands(commands) {
+        options.acpStore.saveProviderCommands(options.provider, commands);
         options.acpStore.saveAvailableCommands(
           options.programSlug,
           options.project.ship.id,
@@ -789,30 +866,28 @@ export async function runAcpChatTurn(options: RunAcpChatOptions): Promise<AcpCha
 
   let resumed = false;
   let handedOff = shouldHandoff;
+  let chatTempFiles: Awaited<ReturnType<typeof writeMcpTempFiles>> | null = null;
+  const onAbort = () => {
+    void client.close();
+  };
+  if (options.signal?.aborted) {
+    throw options.signal.reason instanceof Error
+      ? options.signal.reason
+      : new Error("Cancelled by reviewer.");
+  }
+  options.signal?.addEventListener("abort", onAbort, { once: true });
 
   try {
     options.onStatus?.(`Connecting to ${detected.label} ACP (${options.model})...`);
+    chatTempFiles = await writeMcpTempFiles(sessionId, options.project);
     const init = await client.initialize();
-    const mcpArgs = [
-      ...(options.configPathOverride ? ["--config", options.configPathOverride] : []),
-      "mcp",
-      "--program",
-      options.programSlug,
-      "--project",
-      options.project.ship.id,
-      "--session",
-      sessionId,
-      "--commit",
-      options.commitSha,
-      ...(options.repoPath ? ["--repo", options.repoPath] : []),
-      ...(options.sandboxBackend ? ["--sandbox", options.sandboxBackend] : []),
-      ...(options.bottleName ? ["--bottle", options.bottleName] : []),
-    ];
     const mcpServers: AcpMcpServerConfig[] = [
       {
         name: "ash",
         command: process.execPath,
-        args: mcpArgs,
+        args: buildMcpArgs(options, sessionId, {
+          projectFile: chatTempFiles.projectFile,
+        }),
         env: buildMcpEnv(options.configPathOverride),
       },
     ];
@@ -844,21 +919,9 @@ export async function runAcpChatTurn(options: RunAcpChatOptions): Promise<AcpCha
             createdAt: now,
             updatedAt: new Date().toISOString(),
           });
-          mcpServers[0]!.args = [
-            ...(options.configPathOverride ? ["--config", options.configPathOverride] : []),
-            "mcp",
-            "--program",
-            options.programSlug,
-            "--project",
-            options.project.ship.id,
-            "--session",
-            sessionId,
-            "--commit",
-            options.commitSha,
-            ...(options.repoPath ? ["--repo", options.repoPath] : []),
-            ...(options.sandboxBackend ? ["--sandbox", options.sandboxBackend] : []),
-            ...(options.bottleName ? ["--bottle", options.bottleName] : []),
-          ];
+          mcpServers[0]!.args = buildMcpArgs(options, sessionId, {
+            projectFile: chatTempFiles.projectFile,
+          });
         }
       }
     }
@@ -921,7 +984,9 @@ export async function runAcpChatTurn(options: RunAcpChatOptions): Promise<AcpCha
     });
     throw err;
   } finally {
+    options.signal?.removeEventListener("abort", onAbort);
     await client.close();
+    await chatTempFiles?.cleanup();
   }
 }
 
@@ -984,9 +1049,12 @@ export async function probeAcpAvailableCommands(
     }
 
     if (received !== null) {
+      options.acpStore.saveProviderCommands(options.provider, received);
       options.acpStore.saveAvailableCommands(options.programSlug, options.projectId, received);
       return received;
     }
+    const providerCached = options.acpStore.getProviderCommands(options.provider);
+    if (providerCached.length > 0) return providerCached;
     return options.acpStore.getAvailableCommands(options.programSlug, options.projectId);
   } finally {
     await client.close();

@@ -183,6 +183,18 @@ export class SqliteAuditStore implements AuditStore {
       .run(syncedAt, fingerprint);
   }
 
+  deleteForProject(programSlug: string, projectId: string): number {
+    const res = this.db
+      .query("DELETE FROM audits WHERE program_slug = ? AND project_id = ?")
+      .run(programSlug, projectId);
+    return res.changes;
+  }
+
+  clearAll(): number {
+    const res = this.db.query("DELETE FROM audits").run();
+    return res.changes;
+  }
+
   close(): void {
     this.db.close();
   }

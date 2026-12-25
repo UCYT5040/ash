@@ -185,6 +185,7 @@ const triageRunSchema = z.object({
   takeover: z.boolean().optional(),
   fresh: z.boolean().optional(),
   noCache: z.boolean().optional(),
+  forceAcp: z.boolean().optional(),
   feedbackPrompt: z.string().min(1).max(20_000).optional(),
 });
 
@@ -205,6 +206,11 @@ const ariDraftSaveSchema = z.object({
   programSlug: z.string().min(1),
   projectId: z.string().min(1),
   draft: ariDecisionDraftSchema,
+});
+
+const cacheClearSchema = z.object({
+  programSlug: z.string().min(1).optional(),
+  projectId: z.string().min(1).optional(),
 });
 
 function secretSummary(cred: LoadedCredential | null) {
@@ -1064,6 +1070,61 @@ export async function createDaemonServer(
           return json({ jobs: jobs.listJobs() });
         }
 
+        const cancelJobMatch = pathname.match(/^\/api\/jobs\/([^/]+)\/cancel$/);
+        if (request.method === "POST" && cancelJobMatch && cancelJobMatch[1]) {
+          const res = jobs.cancelJob(decodeURIComponent(cancelJobMatch[1]));
+          if (!res.ok) {
+            return json(
+              { error: res.reason === "not_found" ? "Job not found." : "Job is not active.", job: res.job ?? null },
+              res.reason === "not_found" ? 404 : 409,
+            );
+          }
+          return json({ ok: true, job: res.job });
+        }
+
+        if (request.method === "POST" && pathname === "/api/cache/clear") {
+          let rawBody: unknown = {};
+          const text = await request.text();
+          if (text.trim()) {
+            try {
+              rawBody = JSON.parse(text);
+            } catch {
+              return json({ error: "Invalid JSON body." }, 400);
+            }
+          }
+          const parsed = cacheClearSchema.safeParse(rawBody);
+          if (!parsed.success) {
+            return json({ error: "Invalid cache clear payload." }, 400);
+          }
+          const { programSlug, projectId } = parsed.data;
+          if ((programSlug && !projectId) || (!programSlug && projectId)) {
+            return json({ error: "Provide both programSlug and projectId, or neither to clear all cache." }, 400);
+          }
+          const auditStore = createSqliteAuditStore();
+          const acpStore = createSqliteAcpStore();
+          try {
+            if (programSlug && projectId) {
+              const audits = auditStore.deleteForProject(programSlug, projectId);
+              const acpDeleted = acpStore.clearProject(programSlug, projectId);
+              return json({
+                ok: true,
+                scope: "project",
+                deleted: { audits, ...acpDeleted },
+              });
+            }
+            const audits = auditStore.clearAll();
+            const acpDeleted = acpStore.clearAll();
+            return json({
+              ok: true,
+              scope: "all",
+              deleted: { audits, ...acpDeleted },
+            });
+          } finally {
+            auditStore.close();
+            acpStore.close();
+          }
+        }
+
         if (request.method === "POST" && pathname === "/api/checks/run") {
           const bodyRes = await parseJson(request, checkRunSchema);
           if (!bodyRes.ok) return withCors(bodyRes.response, cors);
@@ -1091,6 +1152,12 @@ export async function createDaemonServer(
 
           const acpStore = createSqliteAcpStore();
           try {
+            const acpCfg = resolveAcpConfig(config);
+            const providerCmds = acpCfg ? acpStore.getProviderCommands(acpCfg.provider) : [];
+            const availableCommands =
+              providerCmds.length > 0
+                ? providerCmds
+                : acpStore.getAvailableCommands(program, projectId);
             const sessions = acpStore.listSessions(program, projectId).map((session) => ({
               ...session,
               entries: acpStore.getTranscript(session.sessionId),
@@ -1098,9 +1165,9 @@ export async function createDaemonServer(
             return json({
               program,
               projectId,
-              configured: resolveAcpConfig(config),
+              configured: acpCfg,
               sandboxBackend: config.runner?.backend ?? "auto",
-              availableCommands: acpStore.getAvailableCommands(program, projectId),
+              availableCommands,
               sessions,
             });
           } finally {
@@ -1135,13 +1202,17 @@ export async function createDaemonServer(
             });
             return json({ ok: true, availableCommands });
           } catch (err) {
+            const providerCached = acpStore.getProviderCommands(acpConfig.provider);
             return json(
               {
                 ok: false,
-                availableCommands: acpStore.getAvailableCommands(
-                  bodyRes.data.programSlug,
-                  bodyRes.data.projectId,
-                ),
+                availableCommands:
+                  providerCached.length > 0
+                    ? providerCached
+                    : acpStore.getAvailableCommands(
+                        bodyRes.data.programSlug,
+                        bodyRes.data.projectId,
+                      ),
                 error: err instanceof Error ? err.message : String(err),
               },
               502,

@@ -13,13 +13,24 @@ export interface AcpMcpServerConfig {
   env: AcpMcpServerEnv[];
 }
 
+export interface AcpConfigOptionChoice {
+  value: string;
+  name?: string;
+}
+
+export interface AcpConfigOptionGroup {
+  group?: string;
+  name?: string;
+  options: AcpConfigOptionChoice[];
+}
+
 export interface AcpConfigOption {
   id: string;
   name?: string;
   category?: string;
   type?: string;
   currentValue?: string;
-  options?: Array<{ value: string; name?: string }>;
+  options?: Array<AcpConfigOptionChoice | AcpConfigOptionGroup>;
 }
 
 export interface AcpInitializeResult {
@@ -93,6 +104,8 @@ export class AcpStdioClient {
   private readonly pending = new Map<number, PendingRpc>();
   private nextId = 1;
   private closed = false;
+  private activeSessionId: string | null = null;
+  private supportsSessionClose = false;
   private readLoopPromise: Promise<void>;
   private stderrText = "";
   private stderrPromise: Promise<void>;
@@ -341,7 +354,7 @@ export class AcpStdioClient {
   }
 
   async initialize(clientVersion = "0.1.0"): Promise<AcpInitializeResult> {
-    return await this.request<AcpInitializeResult>(
+    const res = await this.request<AcpInitializeResult>(
       "initialize",
       {
         protocolVersion: 1,
@@ -350,17 +363,21 @@ export class AcpStdioClient {
       },
       30_000,
     );
+    this.supportsSessionClose = Boolean(res.agentCapabilities?.sessionCapabilities?.close);
+    return res;
   }
 
   async newSession(
     cwd: string,
     mcpServers: readonly AcpMcpServerConfig[],
   ): Promise<AcpSessionResult> {
-    return await this.request<AcpSessionResult>(
+    const res = await this.request<AcpSessionResult>(
       "session/new",
       { cwd, mcpServers: [...mcpServers] },
       60_000,
     );
+    if (res.sessionId) this.activeSessionId = res.sessionId;
+    return res;
   }
 
   async loadSession(
@@ -368,11 +385,13 @@ export class AcpStdioClient {
     cwd: string,
     mcpServers: readonly AcpMcpServerConfig[],
   ): Promise<AcpSessionResult> {
-    return await this.request<AcpSessionResult>(
+    const res = await this.request<AcpSessionResult>(
       "session/load",
       { sessionId, cwd, mcpServers: [...mcpServers] },
       60_000,
     );
+    this.activeSessionId = res.sessionId || sessionId;
+    return res;
   }
 
   async resumeSession(
@@ -380,11 +399,18 @@ export class AcpStdioClient {
     cwd: string,
     mcpServers: readonly AcpMcpServerConfig[],
   ): Promise<AcpSessionResult> {
-    return await this.request<AcpSessionResult>(
+    const res = await this.request<AcpSessionResult>(
       "session/resume",
       { sessionId, cwd, mcpServers: [...mcpServers] },
       60_000,
     );
+    this.activeSessionId = res.sessionId || sessionId;
+    return res;
+  }
+
+  async closeSession(sessionId: string): Promise<void> {
+    if (!this.supportsSessionClose || this.closed) return;
+    await this.request("session/close", { sessionId }, 2_000).catch(() => {});
   }
 
   async setModel(
@@ -393,31 +419,79 @@ export class AcpStdioClient {
     configOptions?: readonly AcpConfigOption[],
   ): Promise<boolean> {
     const modelOpt = configOptions?.find((o) => o.id === "model" || o.category === "model");
+
+    // Flatten both flat option arrays and grouped option arrays defensively.
+    const availableValues: string[] = [];
+    if (Array.isArray(modelOpt?.options)) {
+      for (const entry of modelOpt.options) {
+        if (!entry || typeof entry !== "object") continue;
+        if ("options" in entry && Array.isArray(entry.options)) {
+          for (const sub of entry.options) {
+            if (sub && typeof sub.value === "string") availableValues.push(sub.value);
+          }
+        } else if ("value" in entry && typeof entry.value === "string") {
+          availableValues.push(entry.value);
+        }
+      }
+    }
+
+    let resolvedModel = model;
+    if (availableValues.length > 0) {
+      const lower = model.toLowerCase();
+      const exact = availableValues.find((v) => v === model);
+      const ciMatch = exact ? undefined : availableValues.find((v) => v.toLowerCase() === lower);
+      const suffixMatch =
+        exact || ciMatch
+          ? undefined
+          : availableValues.find(
+              (v) =>
+                v.toLowerCase().endsWith(`/${lower}`) || lower.endsWith(`/${v.toLowerCase()}`),
+            );
+      if (exact) resolvedModel = exact;
+      else if (ciMatch) resolvedModel = ciMatch;
+      else if (suffixMatch) resolvedModel = suffixMatch;
+    }
+
+    const formatModelNotFound = (err: unknown): Error => {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (availableValues.length > 0 && /model not found|invalid/i.test(msg)) {
+        const needle = model.toLowerCase().split("/").pop() ?? model.toLowerCase();
+        const close = availableValues.filter((v) => v.toLowerCase().includes(needle)).slice(0, 5);
+        const hint = close.length > 0 ? close : availableValues.slice(0, 5);
+        return new AcpRpcError(
+          `${msg} (closest available: ${hint.join(", ")})`,
+          err instanceof AcpRpcError ? err.code : undefined,
+          err instanceof AcpRpcError ? err.data : undefined,
+        );
+      }
+      return err instanceof Error ? err : new Error(msg);
+    };
+
     if (modelOpt) {
-      if (modelOpt.currentValue === model) return true;
+      if (modelOpt.currentValue === resolvedModel) return true;
       try {
         await this.request(
           "session/set_config_option",
-          { sessionId, configId: modelOpt.id, value: model },
+          { sessionId, configId: modelOpt.id, value: resolvedModel },
           30_000,
         );
         return true;
       } catch (err) {
         if (!(err instanceof AcpRpcError) || err.code !== -32601) {
-          throw err;
+          throw formatModelNotFound(err);
         }
       }
     }
 
     // Fallback for agents implementing session/set_model directly.
     try {
-      await this.request("session/set_model", { sessionId, modelId: model }, 30_000);
+      await this.request("session/set_model", { sessionId, modelId: resolvedModel }, 30_000);
       return true;
     } catch (err) {
       if (err instanceof AcpRpcError && err.code === -32601) {
         return false;
       }
-      throw err;
+      throw formatModelNotFound(err);
     }
   }
 
@@ -438,13 +512,50 @@ export class AcpStdioClient {
 
   async close(): Promise<void> {
     if (this.closed) return;
+    if (this.activeSessionId && this.supportsSessionClose) {
+      await this.closeSession(this.activeSessionId);
+    }
     this.closed = true;
+    this.activeSessionId = null;
     this.rejectAllPending(new Error("ACP client closed."));
+
+    // Give the ACP process a chance to close cleanly on stdin EOF (so child servers like opencode serve stop cleanly).
     try {
-      this.proc.kill();
+      const stdin = this.proc.stdin as { end?: () => void } | undefined;
+      stdin?.end?.();
     } catch {
       // ignore
     }
+
+    const waitForExit = async (ms: number): Promise<boolean> => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          this.proc.exited.then(() => true),
+          new Promise<boolean>((resolve) => {
+            timer = setTimeout(() => resolve(false), ms);
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
+
+    if (!(await waitForExit(1500))) {
+      try {
+        this.proc.kill("SIGTERM");
+      } catch {
+        // ignore
+      }
+      if (!(await waitForExit(1000))) {
+        try {
+          this.proc.kill("SIGKILL");
+        } catch {
+          // ignore
+        }
+      }
+    }
+
     await Promise.allSettled([this.proc.exited, this.readLoopPromise, this.stderrPromise]);
   }
 }

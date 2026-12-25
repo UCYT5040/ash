@@ -490,7 +490,7 @@ describe("learning/analyzer & triage prompt injection", () => {
         reviewerCommentsNote: string;
         project: {
           clipsSample: Array<{ id: string; url: string | null }>;
-          devlogsSample: Array<{ id: string; text: string; markdown: string }>;
+          devlogsSample: Array<{ id: string; text: string; markdown?: string }>;
           lapsesNote: string;
         };
       };
@@ -501,7 +501,7 @@ describe("learning/analyzer & triage prompt injection", () => {
       expect(ctxParsed.project.clipsSample[0]?.url).toBe("https://lapse.hackclub.com/timelapse/clip_1");
       expect(ctxParsed.project.devlogsSample).toHaveLength(1);
       expect(ctxParsed.project.devlogsSample[0]?.text).toHaveLength(500);
-      expect(ctxParsed.project.devlogsSample[0]?.markdown).toHaveLength(500);
+      expect(ctxParsed.project.devlogsSample[0]?.markdown).toBeUndefined();
       expect(ctxParsed.project.lapsesNote).toContain("cannot watch Coding Lapse videos");
 
       const res = await client.callTool({

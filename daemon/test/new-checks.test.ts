@@ -563,4 +563,34 @@ describe("new static checks", () => {
     });
     expect(scratchUrlRes?.status).toBe("fail");
   });
+
+  test("readme-links caps external probes at 10 and deprioritizes badge hosts", async () => {
+    const dir = await makeTempDir();
+    await initGitRepo(dir);
+    const lines = [
+      "![badge1](https://img.shields.io/badge/a-1-blue)",
+      "![badge2](https://img.shields.io/badge/b-2-green)",
+      "![badge3](https://badgen.net/npm/v/test)",
+      ...Array.from({ length: 10 }, (_, i) => `[Doc ${i}](https://docs.example.com/page-${i})`),
+    ];
+    await writeFile(path.join(dir, "README.md"), lines.join("\n"), "utf8");
+    await runGit(["add", "README.md"], { cwd: dir });
+    await runGit(["commit", "-m", "readme"], { cwd: dir });
+
+    const seen: string[] = [];
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      seen.push(String(input));
+      return new Response("ok", { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const [res] = await runChecks({
+      checks: [readmeLinksCheck],
+      project: makeProject(),
+      program: "p",
+      repo: await openLocalRepo(dir),
+    });
+    expect(res?.status).toBe("pass");
+    expect(seen.length).toBe(10);
+    expect(seen.every((u) => u.startsWith("https://docs.example.com/"))).toBe(true);
+  });
 });

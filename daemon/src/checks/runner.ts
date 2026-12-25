@@ -221,7 +221,10 @@ export function checksRequireRepo(checks: readonly CheckDefinition[]): boolean {
 }
 
 export function checksRequireDecisions(checks: readonly CheckDefinition[]): boolean {
-  return checks.some((check) => check.requires?.includes("decisions"));
+  return checks.some(
+    (check) =>
+      check.requires?.includes("decisions") || check.optionalRequires?.includes("decisions"),
+  );
 }
 
 export async function runChecks(options: RunChecksOptions): Promise<CheckResult[]> {

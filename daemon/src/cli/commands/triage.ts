@@ -467,12 +467,6 @@ export function registerTriageCommand(
         }
 
         const failedBlocking = getFailedBlockingChecks(bundle);
-        let deterministicRejection:
-          | {
-              recommendation: ReturnType<typeof buildDeterministicRejection>;
-              failedBlockingChecks: typeof failedBlocking;
-            }
-          | undefined;
 
         if (failedBlocking.length > 0 && !opts.forceAcp) {
           const remotePrefs = coordClient
@@ -488,49 +482,39 @@ export function registerTriageCommand(
             rejectMessages,
           });
 
-          if (!provider || !model) {
-            acpStore.saveRecommendation(rec);
-            if (coordClient) {
-              try {
-                await coordClient.uploadRecommendation({ recommendation: rec });
-              } catch (syncErr) {
-                ctx.output.warn(
-                  `Could not sync deterministic rejection to coordinator: ${syncErr instanceof Error ? syncErr.message : String(syncErr)}`,
-                );
-              }
+          acpStore.saveRecommendation(rec);
+          if (coordClient) {
+            try {
+              await coordClient.uploadRecommendation({ recommendation: rec });
+            } catch (syncErr) {
+              ctx.output.warn(
+                `Could not sync deterministic rejection to coordinator: ${syncErr instanceof Error ? syncErr.message : String(syncErr)}`,
+              );
             }
-
-            releaseStatus = "completed";
-            ctx.output.info(
-              `Skipped ACP triage: ${failedBlocking.length} blocking static check(s) failed and ACP is not configured.`,
-            );
-            ctx.output.data(
-              {
-                deterministic: true,
-                audit: bundle,
-                recommendation: rec,
-                failedBlockingChecks: failedBlocking,
-              },
-              () =>
-                [
-                  `Deterministic rejection: ${bundle.projectId} (program: ${bundle.programSlug})`,
-                  `Commit: ${bundle.commitSha.slice(0, 12)}`,
-                  `Blocked by: ${failedBlocking.map((c) => `${c.title} (${c.checkId})`).join(", ")}`,
-                  "",
-                  "Draft note to maker:",
-                  rec.draftNote,
-                ].join("\n"),
-            );
-            return;
           }
 
-          deterministicRejection = {
-            recommendation: rec,
-            failedBlockingChecks: failedBlocking,
-          };
+          releaseStatus = "completed";
           ctx.output.info(
-            `${failedBlocking.length} blocking static check(s) failed — running lightweight ACP check on deterministic rejection.`,
+            `Skipped ACP triage: ${failedBlocking.length} blocking static check(s) failed (pass --force-acp to run ACP anyway).`,
           );
+          ctx.output.data(
+            {
+              deterministic: true,
+              audit: bundle,
+              recommendation: rec,
+              failedBlockingChecks: failedBlocking,
+            },
+            () =>
+              [
+                `Deterministic rejection (ACP did not run): ${bundle.projectId} (program: ${bundle.programSlug})`,
+                `Commit: ${bundle.commitSha.slice(0, 12)}`,
+                `Blocked by: ${failedBlocking.map((c) => `${c.title} (${c.checkId})`).join(", ")}`,
+                "",
+                "Draft note to maker:",
+                rec.draftNote,
+              ].join("\n"),
+          );
+          return;
         }
 
         if (!provider || !model) {
@@ -569,7 +553,6 @@ export function registerTriageCommand(
           reviewGuide: learningContext?.reviewGuide.content,
           styleProfile: learningContext?.styleProfile ?? null,
           reviewerComments,
-          deterministicRejection,
           acpStore,
           mcpScriptPath,
           onStatus: (msg) => ctx.output.info(msg),

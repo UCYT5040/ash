@@ -520,6 +520,31 @@ describe("daemon HTTP server", () => {
         body: JSON.stringify({ programSlug: "demo", projectId: "p1", message: "" }),
       });
       expect(badChatRes.status).toBe(400);
+
+      // /api/jobs/:id/cancel returns 404 for unknown jobs.
+      const cancelMissing = await fetch(`${handle.url}/api/jobs/nonexistent/cancel`, {
+        method: "POST",
+        headers: authHeaders,
+      });
+      expect(cancelMissing.status).toBe(404);
+
+      // /api/cache/clear validates half-scope and supports all/project clearing.
+      const badCache = await fetch(`${handle.url}/api/cache/clear`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ programSlug: "demo" }),
+      });
+      expect(badCache.status).toBe(400);
+
+      const okCache = await fetch(`${handle.url}/api/cache/clear`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ programSlug: "demo", projectId: "p1" }),
+      });
+      expect(okCache.status).toBe(200);
+      const okCacheBody = (await okCache.json()) as { ok: boolean; scope: string };
+      expect(okCacheBody.ok).toBe(true);
+      expect(okCacheBody.scope).toBe("project");
     } finally {
       await handle.stop();
     }

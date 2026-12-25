@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { AriProject } from "@ash/shared";
-import { runChecks } from "../src/checks/runner";
+import { checksRequireDecisions, runChecks } from "../src/checks/runner";
 import { screenshotShowsProgramCheck } from "../src/checks/static/screenshot-shows-program";
 import type { DecisionClient } from "../src/decisions/types";
 
@@ -138,6 +138,10 @@ function stubImageFetch() {
 }
 
 describe("checks/static/screenshot-shows-program", () => {
+  test("checksRequireDecisions returns true via optionalRequires", () => {
+    expect(checksRequireDecisions([screenshotShowsProgramCheck])).toBe(true);
+  });
+
   test("auto-skips when no decision client is configured", async () => {
     const [res] = await runChecks({
       checks: [screenshotShowsProgramCheck],

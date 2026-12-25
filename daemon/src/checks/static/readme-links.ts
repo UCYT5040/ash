@@ -3,11 +3,31 @@ import type { CheckEvidence } from "@ash/shared";
 import { defineCheck } from "../types";
 import { loadReadme } from "./readme/load";
 
-const MAX_EXTERNAL_URLS = 50;
+const MAX_EXTERNAL_URLS = 10;
 const LINK_CONCURRENCY = 6;
 const LINK_TIMEOUT_MS = 5000;
 
 const SKIP_HOSTS = new Set(["localhost", "127.0.0.1", "0.0.0.0"]);
+
+const BADGE_HOSTS = new Set([
+  "img.shields.io",
+  "badgen.net",
+  "flat.badgen.net",
+  "badge.fury.io",
+  "codecov.io",
+  "coveralls.io",
+  "goreportcard.com",
+  "forthebadge.com",
+]);
+
+function isBadgeUrl(rawUrl: string): boolean {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    return BADGE_HOSTS.has(host);
+  } catch {
+    return false;
+  }
+}
 
 function stripFencedCodeBlocks(markdown: string): string {
   return markdown.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, "");
@@ -234,7 +254,11 @@ export const readmeLinksCheck = defineCheck({
     }
 
     const truncated = externalUrls.length > MAX_EXTERNAL_URLS;
-    const toProbe = externalUrls.slice(0, MAX_EXTERNAL_URLS);
+    const prioritized = [
+      ...externalUrls.filter((u) => !isBadgeUrl(u)),
+      ...externalUrls.filter((u) => isBadgeUrl(u)),
+    ];
+    const toProbe = prioritized.slice(0, MAX_EXTERNAL_URLS);
     const probeResults = toProbe.length > 0 ? await probeAllUrls(toProbe, signal) : [];
 
     const brokenExternal = probeResults.filter((r) => !r.ok && !r.ambiguous);

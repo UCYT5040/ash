@@ -166,6 +166,12 @@ const SCHEMA_SQL = `
     updated_at TEXT NOT NULL,
     PRIMARY KEY (program_slug, project_id)
   );
+
+  CREATE TABLE IF NOT EXISTS acp_provider_commands (
+    provider TEXT PRIMARY KEY,
+    commands_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
 `;
 
 function rowToSession(row: AcpSessionRow): AcpSession {
@@ -225,6 +231,15 @@ export interface AcpStore {
 
   saveAvailableCommands(programSlug: string, projectId: string, commands: AcpAvailableCommand[]): void;
   getAvailableCommands(programSlug: string, projectId: string): AcpAvailableCommand[];
+
+  saveProviderCommands(provider: string, commands: AcpAvailableCommand[]): void;
+  getProviderCommands(provider: string): AcpAvailableCommand[];
+
+  clearProject(
+    programSlug: string,
+    projectId: string,
+  ): { sessions: number; recommendations: number; checks: number; recipes: number };
+  clearAll(): { sessions: number; recommendations: number; checks: number; recipes: number };
 
   close(): void;
 }
@@ -551,6 +566,91 @@ export class SqliteAcpStore implements AcpStore {
     if (!row) return [];
     const parsed = z.array(AcpAvailableCommandSchema).safeParse(JSON.parse(row.commands_json));
     return parsed.success ? parsed.data : [];
+  }
+
+  saveProviderCommands(provider: string, commands: AcpAvailableCommand[]): void {
+    const validated = z.array(AcpAvailableCommandSchema).parse(commands);
+    this.db
+      .query(
+        `INSERT INTO acp_provider_commands (provider, commands_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(provider) DO UPDATE SET
+           commands_json = excluded.commands_json,
+           updated_at = excluded.updated_at`,
+      )
+      .run(provider, JSON.stringify(validated), new Date().toISOString());
+  }
+
+  getProviderCommands(provider: string): AcpAvailableCommand[] {
+    const row = this.db
+      .query<{ commands_json: string }, [string]>(
+        "SELECT commands_json FROM acp_provider_commands WHERE provider = ? LIMIT 1",
+      )
+      .get(provider);
+    if (!row) return [];
+    const parsed = z.array(AcpAvailableCommandSchema).safeParse(JSON.parse(row.commands_json));
+    return parsed.success ? parsed.data : [];
+  }
+
+  clearProject(
+    programSlug: string,
+    projectId: string,
+  ): { sessions: number; recommendations: number; checks: number; recipes: number } {
+    return this.db.transaction(() => {
+      this.db
+        .query(
+          `DELETE FROM acp_transcripts
+           WHERE session_id IN (
+             SELECT session_id FROM acp_sessions WHERE program_slug = ? AND project_id = ?
+           )`,
+        )
+        .run(programSlug, projectId);
+      const checksRes = this.db
+        .query(
+          `DELETE FROM acp_check_results
+           WHERE session_id IN (
+             SELECT session_id FROM acp_sessions WHERE program_slug = ? AND project_id = ?
+           )`,
+        )
+        .run(programSlug, projectId);
+      const sessionsRes = this.db
+        .query("DELETE FROM acp_sessions WHERE program_slug = ? AND project_id = ?")
+        .run(programSlug, projectId);
+      const recsRes = this.db
+        .query("DELETE FROM recommendations WHERE program_slug = ? AND project_id = ?")
+        .run(programSlug, projectId);
+      const recipesRes = this.db
+        .query("DELETE FROM demo_recipes WHERE program_slug = ? AND project_id = ?")
+        .run(programSlug, projectId);
+      this.db
+        .query("DELETE FROM acp_available_commands WHERE program_slug = ? AND project_id = ?")
+        .run(programSlug, projectId);
+
+      return {
+        sessions: sessionsRes.changes,
+        recommendations: recsRes.changes,
+        checks: checksRes.changes,
+        recipes: recipesRes.changes,
+      };
+    })();
+  }
+
+  clearAll(): { sessions: number; recommendations: number; checks: number; recipes: number } {
+    return this.db.transaction(() => {
+      this.db.query("DELETE FROM acp_transcripts").run();
+      const checksRes = this.db.query("DELETE FROM acp_check_results").run();
+      const sessionsRes = this.db.query("DELETE FROM acp_sessions").run();
+      const recsRes = this.db.query("DELETE FROM recommendations").run();
+      const recipesRes = this.db.query("DELETE FROM demo_recipes").run();
+      this.db.query("DELETE FROM acp_available_commands").run();
+
+      return {
+        sessions: sessionsRes.changes,
+        recommendations: recsRes.changes,
+        checks: checksRes.changes,
+        recipes: recipesRes.changes,
+      };
+    })();
   }
 
   close(): void {

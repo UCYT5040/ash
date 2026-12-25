@@ -59,7 +59,7 @@ import type { CoordinatorBridge } from "./bridge";
 
 export type DaemonJobKind = "check" | "triage" | "chat" | "learn";
 export type DaemonJobSource = "manual" | "background";
-export type DaemonJobStatus = "queued" | "running" | "completed" | "failed" | "skipped";
+export type DaemonJobStatus = "queued" | "running" | "completed" | "failed" | "skipped" | "cancelled";
 
 export interface AcpStreamEvent {
   kind: "chunk" | "tool" | "status" | "commands" | "done" | "error";
@@ -110,6 +110,7 @@ export class DaemonJobManager {
 
   private readonly jobs = new Map<string, DaemonJob>();
   private readonly inFlightKeys = new Map<string, string>();
+  private readonly controllers = new Map<string, AbortController>();
   private readonly skippedAt = new Map<string, number>();
 
   private pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -148,6 +149,46 @@ export class DaemonJobManager {
       count += 1;
     }
     return count;
+  }
+
+  cancelJob(
+    jobId: string,
+  ):
+    | { ok: true; job: DaemonJob }
+    | { ok: false; reason: "not_found" | "not_active"; job?: DaemonJob } {
+    const existing = this.jobs.get(jobId);
+    if (!existing) {
+      return { ok: false, reason: "not_found" };
+    }
+    if (existing.status !== "queued" && existing.status !== "running") {
+      return { ok: false, reason: "not_active", job: { ...existing } };
+    }
+
+    const key = this.jobKey(existing.programSlug, existing.projectId);
+    if (this.inFlightKeys.get(key) === jobId) {
+      this.inFlightKeys.delete(key);
+    }
+
+    const updated = this.updateJob(jobId, {
+      status: "cancelled",
+      finishedAt: new Date().toISOString(),
+      summary: "Cancelled by reviewer.",
+      error: null,
+    })!;
+
+    const controller = this.controllers.get(jobId);
+    if (controller && !controller.signal.aborted) {
+      controller.abort(new Error("Cancelled by reviewer."));
+    }
+
+    this.onAcpStream?.({
+      kind: "error",
+      programSlug: existing.programSlug,
+      projectId: existing.projectId,
+      text: "Cancelled by reviewer.",
+    });
+
+    return { ok: true, job: updated };
   }
 
   private recordJob(job: DaemonJob): DaemonJob {
@@ -259,8 +300,11 @@ export class DaemonJobManager {
       summary: null,
     });
     this.inFlightKeys.set(key, job.id);
+    const controller = new AbortController();
+    this.controllers.set(job.id, controller);
 
-    void this.runCheckJobInternal(job.id, opts).finally(() => {
+    void this.runCheckJobInternal(job.id, opts, controller.signal).finally(() => {
+      this.controllers.delete(job.id);
       if (this.inFlightKeys.get(key) === job.id) {
         this.inFlightKeys.delete(key);
       }
@@ -272,6 +316,7 @@ export class DaemonJobManager {
   private async runCheckJobInternal(
     jobId: string,
     opts: { programSlug: string; projectId: string; noCache?: boolean },
+    signal: AbortSignal,
   ): Promise<void> {
     const auditStore = createSqliteAuditStore();
     try {
@@ -287,8 +332,9 @@ export class DaemonJobManager {
       let repoError: string | undefined;
       if (checksRequireRepo(selected)) {
         try {
-          repo = await ensureRepoCloned(project.ship.repoUrl, { fetch: true });
+          repo = await ensureRepoCloned(project.ship.repoUrl, { fetch: true, signal });
         } catch (err) {
+          if (signal.aborted) return;
           repoError = err instanceof Error ? err.message : String(err);
         }
       }
@@ -321,6 +367,7 @@ export class DaemonJobManager {
           decisions: decisionsRes.client,
           decisionsReason: decisionsRes.reason,
           timeoutMs: DEFAULT_CHECK_TIMEOUT_MS,
+          signal,
         });
         const demoRecipe = await detectDemoRecipe({ project, repo }).catch(() => null);
         const auditedBy = currentUser?.email || currentUser?.name || currentUser?.id || "ash-daemon";
@@ -364,12 +411,14 @@ export class DaemonJobManager {
       const pass = bundle.checks.filter((c) => c.status === "pass").length;
       const warn = bundle.checks.filter((c) => c.status === "warn").length;
       const fail = bundle.checks.filter((c) => c.status === "fail").length;
+      if (signal.aborted) return;
       this.updateJob(jobId, {
         status: "completed",
         finishedAt: new Date().toISOString(),
         summary: `${cached ? "Cached: " : ""}${pass} pass, ${warn} warn, ${fail} fail`,
       });
     } catch (err) {
+      if (signal.aborted) return;
       this.updateJob(jobId, {
         status: "failed",
         finishedAt: new Date().toISOString(),
@@ -387,6 +436,7 @@ export class DaemonJobManager {
     takeover?: boolean;
     fresh?: boolean;
     noCache?: boolean;
+    forceAcp?: boolean;
     feedbackPrompt?: string;
   }): DaemonJob {
     const key = this.jobKey(opts.programSlug, opts.projectId);
@@ -409,8 +459,11 @@ export class DaemonJobManager {
       summary: null,
     });
     this.inFlightKeys.set(key, job.id);
+    const controller = new AbortController();
+    this.controllers.set(job.id, controller);
 
-    void this.runTriageJobInternal(job.id, opts).finally(() => {
+    void this.runTriageJobInternal(job.id, opts, controller.signal).finally(() => {
+      this.controllers.delete(job.id);
       if (this.inFlightKeys.get(key) === job.id) {
         this.inFlightKeys.delete(key);
       }
@@ -428,8 +481,10 @@ export class DaemonJobManager {
       takeover?: boolean;
       fresh?: boolean;
       noCache?: boolean;
+      forceAcp?: boolean;
       feedbackPrompt?: string;
     },
+    signal: AbortSignal,
   ): Promise<void> {
     const key = this.jobKey(opts.programSlug, opts.projectId);
     const auditStore = createSqliteAuditStore();
@@ -532,8 +587,9 @@ export class DaemonJobManager {
       let repoError: string | undefined;
       if (checksRequireRepo(selected)) {
         try {
-          repo = await ensureRepoCloned(project.ship.repoUrl, { fetch: true });
+          repo = await ensureRepoCloned(project.ship.repoUrl, { fetch: true, signal });
         } catch (err) {
+          if (signal.aborted) return;
           repoError = err instanceof Error ? err.message : String(err);
         }
       }
@@ -564,6 +620,7 @@ export class DaemonJobManager {
           decisions: decisionsRes.client,
           decisionsReason: decisionsRes.reason,
           timeoutMs: DEFAULT_CHECK_TIMEOUT_MS,
+          signal,
         });
         const demoRecipe = await detectDemoRecipe({ project, repo }).catch(() => null);
         const auditedBy = currentUser?.email || currentUser?.name || currentUser?.id || "ash-daemon";
@@ -605,14 +662,8 @@ export class DaemonJobManager {
 
       const failedBlocking = getFailedBlockingChecks(bundle);
       const acpConfig = resolveAcpConfig(config);
-      let deterministicRejection:
-        | {
-            recommendation: ReturnType<typeof buildDeterministicRejection>;
-            failedBlockingChecks: typeof failedBlocking;
-          }
-        | undefined;
 
-      if (failedBlocking.length > 0 && !opts.feedbackPrompt) {
+      if (failedBlocking.length > 0 && !opts.feedbackPrompt && !opts.forceAcp) {
         const remotePrefs = coord
           ? await coord.client.getPreferences().catch(() => null)
           : null;
@@ -626,36 +677,29 @@ export class DaemonJobManager {
           rejectMessages,
         });
 
-        if (!acpConfig) {
-          acpStore.saveRecommendation(rec);
-          if (coord) {
-            try {
-              await coord.client.uploadRecommendation({ recommendation: rec });
-            } catch {
-              // Best-effort sync
-            }
+        acpStore.saveRecommendation(rec);
+        if (coord) {
+          try {
+            await coord.client.uploadRecommendation({ recommendation: rec });
+          } catch {
+            // Best-effort sync
           }
-
-          this.onAcpStream?.({
-            kind: "done",
-            programSlug: opts.programSlug,
-            projectId: opts.projectId,
-            text: "Deterministic rejection generated from failed blocking static checks.",
-          });
-
-          releaseStatus = "completed";
-          this.updateJob(jobId, {
-            status: "completed",
-            finishedAt: new Date().toISOString(),
-            summary: `Deterministic REJECTED: ${rec.summary}`,
-          });
-          return;
         }
 
-        deterministicRejection = {
-          recommendation: rec,
-          failedBlockingChecks: failedBlocking,
-        };
+        this.onAcpStream?.({
+          kind: "done",
+          programSlug: opts.programSlug,
+          projectId: opts.projectId,
+          text: "Deterministic rejection generated from failed blocking static checks (ACP did not run).",
+        });
+
+        releaseStatus = "completed";
+        this.updateJob(jobId, {
+          status: "completed",
+          finishedAt: new Date().toISOString(),
+          summary: `Deterministic REJECTED (ACP skipped): ${rec.summary}`,
+        });
+        return;
       }
 
       if (!acpConfig) {
@@ -697,9 +741,9 @@ export class DaemonJobManager {
         reviewGuide: learningContext?.reviewGuide.content,
         styleProfile: learningContext?.styleProfile ?? null,
         reviewerComments,
-        deterministicRejection,
         acpStore,
         mcpScriptPath,
+        signal,
         onAssistantChunk: (text) => {
           this.onAcpStream?.({
             kind: "chunk",
@@ -770,15 +814,15 @@ export class DaemonJobManager {
         ? "Triage completed without recommendation."
         : result.deterministicKept
           ? `Deterministic REJECTED: ${result.recommendation.summary}`
-          : deterministicRejection
-            ? `${result.recommendation.decision.toUpperCase()} (ACP overrode blocking check): ${result.recommendation.summary}`
-            : `${result.recommendation.decision.toUpperCase()}: ${result.recommendation.summary}`;
+          : `${result.recommendation.decision.toUpperCase()}: ${result.recommendation.summary}`;
+      if (signal.aborted) return;
       this.updateJob(jobId, {
         status: "completed",
         finishedAt: new Date().toISOString(),
         summary: jobSummary,
       });
     } catch (err) {
+      if (signal.aborted) return;
       const errorText = err instanceof Error ? err.message : String(err);
       this.onAcpStream?.({
         kind: "error",
@@ -830,8 +874,11 @@ export class DaemonJobManager {
       summary: null,
     });
     this.inFlightKeys.set(key, job.id);
+    const controller = new AbortController();
+    this.controllers.set(job.id, controller);
 
-    void this.runChatJobInternal(job.id, opts).finally(() => {
+    void this.runChatJobInternal(job.id, opts, controller.signal).finally(() => {
+      this.controllers.delete(job.id);
       if (this.inFlightKeys.get(key) === job.id) {
         this.inFlightKeys.delete(key);
       }
@@ -849,6 +896,7 @@ export class DaemonJobManager {
       fresh?: boolean;
       takeover?: boolean;
     },
+    signal: AbortSignal,
   ): Promise<void> {
     const acpStore = createSqliteAcpStore();
     const coord = this.bridge.getClient();
@@ -933,6 +981,7 @@ export class DaemonJobManager {
         remoteHandoffTranscript,
         acpStore,
         mcpScriptPath,
+        signal,
         onAssistantChunk: (text) => {
           this.onAcpStream?.({
             kind: "chunk",
@@ -996,12 +1045,14 @@ export class DaemonJobManager {
         sessionId: result.session.sessionId,
         text: "Chat turn completed.",
       });
+      if (signal.aborted) return;
       this.updateJob(jobId, {
         status: "completed",
         finishedAt: new Date().toISOString(),
         summary: result.assistantText.slice(0, 140) || "Agent replied.",
       });
     } catch (err) {
+      if (signal.aborted) return;
       const errorText = err instanceof Error ? err.message : String(err);
       this.onAcpStream?.({
         kind: "error",

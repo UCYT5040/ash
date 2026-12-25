@@ -28,5 +28,7 @@ export interface AuditStore {
   list(options?: AuditListOptions): AuditRecord[];
   save(record: AuditRecord): void;
   markSynced(fingerprint: string, syncedAt?: string): void;
+  deleteForProject(programSlug: string, projectId: string): number;
+  clearAll(): number;
   close(): void;
 }

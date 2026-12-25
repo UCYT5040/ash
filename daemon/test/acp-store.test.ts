@@ -99,6 +99,9 @@ describe("acp/store", () => {
       summary: "No commercial or client indicators found.",
       updatedAt: LATER,
     });
+    store1.saveProviderCommands("opencode", [
+      { name: "compact", description: "Compact context" },
+    ]);
     store1.close();
 
     // Reopen from disk to verify persistence.
@@ -127,6 +130,20 @@ describe("acp/store", () => {
         updatedAt: LATER,
       },
     ]);
+    expect(store2.getProviderCommands("opencode")).toEqual([
+      { name: "compact", description: "Compact context" },
+    ]);
+
+    // Clearing project cache removes sessions/transcripts/checks/recs/recipes but keeps humanReviews & provider commands.
+    const cleared = store2.clearProject("prog_1", "sub_1");
+    expect(cleared.sessions).toBe(1);
+    expect(cleared.recommendations).toBe(1);
+    expect(cleared.checks).toBe(1);
+    expect(cleared.recipes).toBe(1);
+    expect(store2.getLatestSession("prog_1", "sub_1")).toBeNull();
+    expect(store2.getLatestRecommendation("prog_1", "sub_1")).toBeNull();
+    expect(store2.getHumanReview("rec_1")?.status).toBe("accepted");
+    expect(store2.getProviderCommands("opencode")).toHaveLength(1);
     store2.close();
   });
 });

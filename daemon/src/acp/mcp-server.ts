@@ -6,6 +6,7 @@ import {
   CheckEvidenceSchema,
   checkSeveritySchema,
   checkStatusSchema,
+  DEFAULT_REVIEW_GUIDE_MARKDOWN,
   demoExpectationSchema,
   demoLaunchModeSchema,
   DemoRecipeSchema,
@@ -18,6 +19,7 @@ import {
   type AriProject,
   type DemoRecipe,
   type GlobalCheckReportCreate,
+  type ReviewerStyleProfile,
 } from "@ash/shared";
 import type { AuditStore } from "../audit/types";
 import { ACP_CHECK_SPECS, getAcpCheckSpec } from "../checks/acp/specs";
@@ -28,8 +30,28 @@ import { formatDemoRecipeForAcp } from "../runner/detect-recipe";
 import type { CommandRunner } from "../runner/types";
 import type { AcpStore } from "./store";
 
-const DEFAULT_READ_MAX_BYTES = 64 * 1024;
+const DEFAULT_READ_MAX_BYTES = 16 * 1024;
+const MAX_READ_BYTES = 64 * 1024;
+const DEFAULT_READ_MAX_LINES = 300;
+const MAX_COMMAND_OUTPUT_BYTES = 8 * 1024;
+const MAX_SEARCH_OUTPUT_BYTES = 8 * 1024;
 const DEFAULT_LIST_LIMIT = 500;
+
+export function truncateHeadTail(text: string, maxBytes: number): { text: string; truncated: boolean } {
+  const buf = Buffer.from(text, "utf8");
+  if (buf.byteLength <= maxBytes) {
+    return { text, truncated: false };
+  }
+  const headBytes = Math.floor(maxBytes / 2);
+  const tailBytes = maxBytes - headBytes;
+  const omitted = buf.byteLength - maxBytes;
+  const head = buf.subarray(0, headBytes).toString("utf8");
+  const tail = buf.subarray(buf.byteLength - tailBytes).toString("utf8");
+  return {
+    text: `${head}\n...[${omitted} bytes truncated]...\n${tail}`,
+    truncated: true,
+  };
+}
 
 export interface AshMcpServerDeps {
   programSlug: string;
@@ -43,6 +65,8 @@ export interface AshMcpServerDeps {
   auditStore: AuditStore;
   acpStore: AcpStore;
   browserScriptStore: BrowserScriptStore;
+  reviewGuide?: string;
+  styleProfile?: ReviewerStyleProfile | null;
   coordinatorClient?: Pick<
     CoordinatorClient,
     "createGlobalCheckReport" | "listReviewerComments"
@@ -55,7 +79,7 @@ function textResult(data: unknown) {
     content: [
       {
         type: "text" as const,
-        text: typeof data === "string" ? data : JSON.stringify(data, null, 2),
+        text: typeof data === "string" ? data : JSON.stringify(data),
       },
     ],
   };
@@ -115,8 +139,10 @@ export function createAshMcpServer(deps: AshMcpServerDeps): McpServer {
         deps.acpStore.getAcpCheckResults(deps.sessionId).map((r) => [r.checkId, r]),
       );
       const acpChecks = ACP_CHECK_SPECS.map((spec) => ({
-        ...spec,
-        result: recordedAcpChecks.get(spec.id) ?? null,
+        id: spec.id,
+        severity: spec.severity,
+        instructions: spec.instructions,
+        recordedStatus: recordedAcpChecks.get(spec.id)?.status ?? null,
       }));
       const reviewerComments = deps.coordinatorClient
         ? await deps.coordinatorClient
@@ -131,7 +157,10 @@ export function createAshMcpServer(deps: AshMcpServerDeps): McpServer {
         commitSha: deps.commitSha,
         project: deps.project
           ? {
-              ship: deps.project.ship,
+              ship: {
+                ...deps.project.ship,
+                description: deps.project.ship.description?.slice(0, 4000) ?? null,
+              },
               hours: deps.project.hours,
               warnings: deps.project.warnings,
               makers: deps.project.makers,
@@ -150,9 +179,14 @@ export function createAshMcpServer(deps: AshMcpServerDeps): McpServer {
               commitsSample: deps.project.evidence.commits.slice(0, 40),
               clipsSample: deps.project.evidence.clips.slice(0, 25),
               devlogsSample: deps.project.evidence.devlogs.slice(0, 25).map((d) => ({
-                ...d,
-                text: d.text.slice(0, 500),
-                markdown: d.markdown.slice(0, 500),
+                id: d.id,
+                at: d.at,
+                when: d.when,
+                seconds: d.seconds,
+                hasImage: d.hasImage,
+                makerId: d.makerId,
+                makerName: d.makerName,
+                text: (d.text || d.markdown).slice(0, 500),
               })),
               lapsesNote:
                 "ACP cannot watch Coding Lapse videos directly. Note clip count, durations, and links when relevant and ask the human reviewer to verify on-task time.",
@@ -164,7 +198,15 @@ export function createAshMcpServer(deps: AshMcpServerDeps): McpServer {
               fingerprint: latestAudit.fingerprint,
               auditedAt: latestAudit.auditedAt,
               isPartial: latestAudit.isPartial,
-              checks: latestAudit.bundle.checks,
+              checks: latestAudit.bundle.checks.map((c) => ({
+                checkId: c.checkId,
+                status: c.status,
+                severity: c.severity,
+                summary: c.summary,
+                ...(c.status !== "pass" && c.evidence?.length
+                  ? { evidence: c.evidence.slice(0, 5) }
+                  : {}),
+              })),
             }
           : null,
         acpChecks,
@@ -217,43 +259,154 @@ export function createAshMcpServer(deps: AshMcpServerDeps): McpServer {
   );
 
   server.tool(
-    "read_repo_file",
-    "Read a UTF-8 file from the submission repository (path-traversal guarded).",
-    {
-      path: z.string().min(1).describe("Repository-relative file path"),
-      maxBytes: z.number().int().positive().max(512 * 1024).optional().describe("Max bytes to return"),
+    "get_review_guidelines",
+    "Retrieve the Program Review & Justification Guide and Reviewer Writing Style Profile (use this if you need to re-read them later in a session).",
+    {},
+    async () => {
+      const reviewGuide = deps.reviewGuide?.trim() || DEFAULT_REVIEW_GUIDE_MARKDOWN;
+      const styleProfile = deps.styleProfile ?? null;
+      recordTool(
+        "get_review_guidelines",
+        `${deps.programSlug}/${deps.projectId}`,
+        `returned guide (${reviewGuide.length} chars)${styleProfile ? " + style profile" : ""}`,
+      );
+      return textResult({ reviewGuide, styleProfile });
     },
-    async ({ path: relPath, maxBytes }) => {
+  );
+
+  server.tool(
+    "search_repo",
+    "Search tracked repository files for a string or regex (uses git grep; avoids reading whole files just to find a match).",
+    {
+      query: z.string().min(1).describe("Text or regex pattern to search for"),
+      path: z.string().optional().describe("Optional relative file or directory prefix"),
+      regex: z.boolean().optional().describe("Treat query as an extended regex (default: false)"),
+      caseSensitive: z.boolean().optional().describe("Case-sensitive search (default: false)"),
+      maxMatches: z.number().int().positive().max(100).optional().describe("Max matches to return (default: 40)"),
+    },
+    async ({ query, path: relPath, regex, caseSensitive, maxMatches }) => {
       if (!deps.repo) {
         return errorResult("Repository is not available for this MCP session.");
+      }
+      if (relPath && (relPath.startsWith("-") || relPath.includes("..") || relPath.startsWith("/"))) {
+        return errorResult(`Invalid search path: ${relPath}`);
+      }
+      const cap = maxMatches ?? 40;
+      const args = [
+        "grep",
+        "-n",
+        "-I",
+        regex ? "-E" : "-F",
+        ...(caseSensitive ? [] : ["-i"]),
+        "-m",
+        "20",
+        "--",
+        query,
+        ...(relPath ? [relPath] : []),
+      ];
+      const res = await deps.repo.git(args, { throwOnError: false });
+      if (res.exitCode > 1) {
+        return errorResult(`git grep failed: ${res.stderr.trim() || res.stdout.trim()}`);
+      }
+      const lines = res.stdout ? res.stdout.split("\n").filter(Boolean) : [];
+      const matches: Array<{ file: string; line: number; text: string }> = [];
+      let bytesUsed = 0;
+      let truncated = false;
+      for (const raw of lines) {
+        if (matches.length >= cap) {
+          truncated = true;
+          break;
+        }
+        const m = raw.match(/^([^:]+):(\d+):(.*)$/);
+        if (!m) continue;
+        const snippet = (m[3] ?? "").slice(0, 240);
+        const lineBytes = Buffer.byteLength(m[1]!, "utf8") + Buffer.byteLength(snippet, "utf8") + 16;
+        if (bytesUsed + lineBytes > MAX_SEARCH_OUTPUT_BYTES && matches.length > 0) {
+          truncated = true;
+          break;
+        }
+        bytesUsed += lineBytes;
+        matches.push({
+          file: m[1]!,
+          line: Number.parseInt(m[2]!, 10),
+          text: snippet,
+        });
+      }
+
+      recordTool(
+        "search_repo",
+        relPath ? `"${query}" in ${relPath}` : `"${query}"`,
+        `${matches.length} match(es)${truncated ? " (truncated)" : ""}`,
+      );
+      return textResult({
+        totalMatches: lines.length,
+        truncated,
+        matches,
+      });
+    },
+  );
+
+  server.tool(
+    "read_repo_file",
+    "Read a UTF-8 file (or line range) from the submission repository (path-traversal guarded; defaults to 300 lines / 16 KB).",
+    {
+      path: z.string().min(1).describe("Repository-relative file path"),
+      startLine: z.number().int().min(1).optional().describe("1-indexed start line (inclusive)"),
+      endLine: z.number().int().min(1).optional().describe("1-indexed end line (inclusive)"),
+      maxBytes: z.number().int().positive().max(MAX_READ_BYTES).optional().describe("Max bytes to return (default: 16384, max: 65536)"),
+    },
+    async ({ path: relPath, startLine, endLine, maxBytes }) => {
+      if (!deps.repo) {
+        return errorResult("Repository is not available for this MCP session.");
+      }
+      if (startLine !== undefined && endLine !== undefined && endLine < startLine) {
+        return errorResult(`Invalid line range: endLine (${endLine}) < startLine (${startLine}).`);
       }
       const exists = await deps.repo.hasFile(relPath);
       if (!exists) {
         return errorResult(`File not found in repository: ${relPath}`);
       }
-      const content = await deps.repo.readFile(relPath);
+      const fullContent = await deps.repo.readFile(relPath);
+      const allLines = fullContent.split(/\r?\n/);
+      const totalLines = allLines.length;
+      const fromLine = startLine ?? 1;
+      const requestedEnd =
+        endLine ?? Math.min(totalLines, fromLine + DEFAULT_READ_MAX_LINES - 1);
+      const toLine = Math.min(totalLines, requestedEnd);
+
+      let sliced = fromLine <= totalLines ? allLines.slice(fromLine - 1, toLine).join("\n") : "";
+      let truncated = toLine < totalLines;
+
       const cap = maxBytes ?? DEFAULT_READ_MAX_BYTES;
-      const buf = Buffer.from(content, "utf8");
-      const truncated = buf.byteLength > cap;
-      const output = truncated ? buf.subarray(0, cap).toString("utf8") : content;
+      const buf = Buffer.from(sliced, "utf8");
+      if (buf.byteLength > cap) {
+        sliced = buf.subarray(0, cap).toString("utf8");
+        truncated = true;
+      }
 
       recordTool(
         "read_repo_file",
-        relPath,
-        `${Math.min(buf.byteLength, cap)} bytes${truncated ? " (truncated)" : ""}`,
+        startLine || endLine ? `${relPath}:${fromLine}-${toLine}` : relPath,
+        `${Math.min(buf.byteLength, cap)} bytes, lines ${fromLine}-${toLine}/${totalLines}${truncated ? " (truncated)" : ""}`,
       );
       return textResult({
         path: relPath,
-        bytes: buf.byteLength,
+        totalLines,
+        startLine: fromLine,
+        endLine: toLine,
+        bytes: Math.min(buf.byteLength, cap),
         truncated,
-        content: output,
+        content: sliced,
+        ...(truncated
+          ? { hint: "Use startLine/endLine to read another slice of this file." }
+          : {}),
       });
     },
   );
 
   server.tool(
     "run_command",
-    "Run a command against the submission repository inside the configured CommandRunner sandbox (Podman/Docker/Bottles/explicit host).",
+    "Run a command against the submission repository inside the configured CommandRunner sandbox (Podman/Docker/Bottles/explicit host). Output is head/tail capped at 8 KB per stream.",
     {
       command: z.string().min(1).describe("Shell command to execute"),
       network: z.enum(["none", "bridge"]).optional().describe("Container network mode (default: none)"),
@@ -280,12 +433,20 @@ export function createAshMcpServer(deps: AshMcpServerDeps): McpServer {
         demoUrl: deps.project?.ship.demoUrl ?? undefined,
       });
 
+      const cappedStdout = truncateHeadTail(result.stdout, MAX_COMMAND_OUTPUT_BYTES);
+      const cappedStderr = truncateHeadTail(result.stderr, MAX_COMMAND_OUTPUT_BYTES);
+
       recordTool(
         "run_command",
         `[${deps.runner.backend}] ${command}`,
-        `exit=${result.exitCode} (${result.durationMs}ms)`,
+        `exit=${result.exitCode} (${result.durationMs}ms)${cappedStdout.truncated || cappedStderr.truncated ? " [truncated]" : ""}`,
       );
-      return textResult(result);
+      return textResult({
+        ...result,
+        stdout: cappedStdout.text,
+        stderr: cappedStderr.text,
+        ...(cappedStdout.truncated || cappedStderr.truncated ? { outputTruncated: true } : {}),
+      });
     },
   );
 
@@ -349,7 +510,7 @@ export function createAshMcpServer(deps: AshMcpServerDeps): McpServer {
 
   server.tool(
     "record_acp_check",
-    "Record the outcome of one ACP check (from get_submission_context.acpChecks). Fulfill all ACP checks before calling submit_recommendation.",
+    "Record the outcome of one ACP check (prefer record_acp_checks to submit all checks in a single batch call).",
     {
       checkId: z.string().min(1),
       status: checkStatusSchema,
@@ -377,6 +538,73 @@ export function createAshMcpServer(deps: AshMcpServerDeps): McpServer {
       deps.acpStore.saveAcpCheckResult(stored);
       recordTool("record_acp_check", `${spec.id}=${status}`, summary.slice(0, 120));
       return textResult({ ok: true, result: stored });
+    },
+  );
+
+  server.tool(
+    "record_acp_checks",
+    "Record multiple (or all) ACP check outcomes in a single batch call before calling submit_recommendation.",
+    {
+      checks: z
+        .array(
+          z.object({
+            checkId: z.string().min(1),
+            status: checkStatusSchema,
+            severity: checkSeveritySchema.optional(),
+            summary: z.string().min(1),
+            evidence: z.array(CheckEvidenceSchema).optional(),
+          }),
+        )
+        .min(1)
+        .max(20),
+    },
+    async ({ checks }) => {
+      const invalidIds: string[] = [];
+      const saved: Array<{ checkId: string; status: string }> = [];
+      const now = new Date().toISOString();
+
+      for (const item of checks) {
+        const spec = getAcpCheckSpec(item.checkId);
+        if (!spec) {
+          invalidIds.push(item.checkId);
+          continue;
+        }
+        deps.acpStore.saveAcpCheckResult({
+          sessionId: deps.sessionId,
+          checkId: spec.id,
+          status: item.status,
+          severity: item.severity ?? spec.severity,
+          summary: item.summary,
+          ...(item.evidence ? { evidence: item.evidence } : {}),
+          updatedAt: now,
+        });
+        saved.push({ checkId: spec.id, status: item.status });
+      }
+
+      if (invalidIds.length > 0 && saved.length === 0) {
+        return errorResult(
+          `Unknown ACP check id(s): ${invalidIds.join(", ")}. Valid IDs: ${ACP_CHECK_SPECS.map((s) => s.id).join(", ")}`,
+        );
+      }
+
+      const recordedIds = new Set(
+        deps.acpStore.getAcpCheckResults(deps.sessionId).map((r) => r.checkId),
+      );
+      const missingAcpChecks = ACP_CHECK_SPECS.map((s) => s.id).filter(
+        (id) => !recordedIds.has(id),
+      );
+
+      recordTool(
+        "record_acp_checks",
+        `${saved.length} checks`,
+        saved.map((s) => `${s.checkId}=${s.status}`).join(", "),
+      );
+      return textResult({
+        ok: invalidIds.length === 0,
+        recorded: saved.length,
+        ...(invalidIds.length > 0 ? { invalidIds } : {}),
+        missingAcpChecks,
+      });
     },
   );
 
