@@ -5,6 +5,7 @@ import {
   LeaseAcquireResponseSchema,
   LeaseTransferResponseSchema,
   ProjectAssignmentSchema,
+  ReviewerPreferencesSchema,
   TranscriptEntrySchema,
   type AuditUploadRequest,
   type DaemonLease,
@@ -15,6 +16,7 @@ import {
   type LeaseTransferRequest,
   type ProjectAssignment,
   type RecommendationUploadRequest,
+  type ReviewerPreferences,
   type TranscriptAppendRequest,
   type TranscriptEntry,
 } from "@ash/shared";
@@ -62,6 +64,11 @@ const leaseOkSchema = z.object({
 const transcriptResponseSchema = z.object({
   sessionId: z.string(),
   entries: z.array(TranscriptEntrySchema),
+});
+
+const preferencesResponseSchema = z.object({
+  ok: z.literal(true),
+  preferences: ReviewerPreferencesSchema,
 });
 
 export class CoordinatorClient {
@@ -225,5 +232,11 @@ export class CoordinatorClient {
   async appendTranscript(input: TranscriptAppendRequest): Promise<void> {
     const { status, data } = await this.requestJson("POST", "/api/v1/transcripts", input);
     this.assertOk(status, data, "Append transcript failed");
+  }
+
+  async getPreferences(): Promise<ReviewerPreferences> {
+    const { status, data } = await this.requestJson("GET", "/api/v1/preferences");
+    this.assertOk(status, data, "Get preferences failed");
+    return preferencesResponseSchema.parse(data).preferences;
   }
 }

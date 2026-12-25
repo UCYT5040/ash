@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
-import { DEFAULT_DAEMON_PORT } from "@ash/shared";
+import { DEFAULT_DAEMON_PORT, RejectMessagesConfigSchema } from "@ash/shared";
 import { z } from "zod";
 import { getConfigPath } from "./paths";
 
@@ -131,6 +131,7 @@ export const configSchema = z.object({
   acp: acpConfigSchema.optional(),
   coordinator: coordinatorConfigSchema.optional(),
   daemon: daemonConfigSchema.optional(),
+  rejectMessages: RejectMessagesConfigSchema.partial().optional(),
 });
 export type AshConfig = z.infer<typeof configSchema>;
 

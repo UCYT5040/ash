@@ -1,12 +1,15 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
+import { z } from "zod";
 import {
+  AcpAvailableCommandSchema,
   AcpSessionSchema,
   CheckResultSchema,
   HumanReviewSchema,
   RecommendationSchema,
   TranscriptEntrySchema,
+  type AcpAvailableCommand,
   type AcpSession,
   type AcpSessionStatus,
   type CheckEvidence,
@@ -155,6 +158,14 @@ const SCHEMA_SQL = `
     updated_at TEXT NOT NULL,
     PRIMARY KEY (session_id, check_id)
   );
+
+  CREATE TABLE IF NOT EXISTS acp_available_commands (
+    program_slug TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    commands_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (program_slug, project_id)
+  );
 `;
 
 function rowToSession(row: AcpSessionRow): AcpSession {
@@ -188,6 +199,7 @@ export interface AcpStore {
   upsertSession(session: AcpSession): void;
   getSession(sessionId: string): AcpSession | null;
   getLatestSession(programSlug: string, projectId: string): AcpSession | null;
+  listSessions(programSlug: string, projectId: string): AcpSession[];
   updateSessionStatus(sessionId: string, status: AcpSessionStatus, opts?: { acpSessionId?: string | null; lastCommitSha?: string | null }): void;
 
   appendTranscript(
@@ -210,6 +222,9 @@ export interface AcpStore {
 
   saveAcpCheckResult(result: StoredAcpCheckResult): void;
   getAcpCheckResults(sessionId: string): StoredAcpCheckResult[];
+
+  saveAvailableCommands(programSlug: string, projectId: string, commands: AcpAvailableCommand[]): void;
+  getAvailableCommands(programSlug: string, projectId: string): AcpAvailableCommand[];
 
   close(): void;
 }
@@ -287,6 +302,17 @@ export class SqliteAcpStore implements AcpStore {
       )
       .get(programSlug, projectId);
     return row ? rowToSession(row) : null;
+  }
+
+  listSessions(programSlug: string, projectId: string): AcpSession[] {
+    return this.db
+      .query<AcpSessionRow, [string, string]>(
+        `SELECT * FROM acp_sessions
+         WHERE program_slug = ? AND project_id = ?
+         ORDER BY created_at DESC, rowid DESC`,
+      )
+      .all(programSlug, projectId)
+      .map(rowToSession);
   }
 
   updateSessionStatus(
@@ -497,6 +523,34 @@ export class SqliteAcpStore implements AcpStore {
           : {}),
         updatedAt: row.updated_at,
       }));
+  }
+
+  saveAvailableCommands(
+    programSlug: string,
+    projectId: string,
+    commands: AcpAvailableCommand[],
+  ): void {
+    const validated = z.array(AcpAvailableCommandSchema).parse(commands);
+    this.db
+      .query(
+        `INSERT INTO acp_available_commands (program_slug, project_id, commands_json, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(program_slug, project_id) DO UPDATE SET
+           commands_json = excluded.commands_json,
+           updated_at = excluded.updated_at`,
+      )
+      .run(programSlug, projectId, JSON.stringify(validated), new Date().toISOString());
+  }
+
+  getAvailableCommands(programSlug: string, projectId: string): AcpAvailableCommand[] {
+    const row = this.db
+      .query<{ commands_json: string }, [string, string]>(
+        "SELECT commands_json FROM acp_available_commands WHERE program_slug = ? AND project_id = ? LIMIT 1",
+      )
+      .get(programSlug, projectId);
+    if (!row) return [];
+    const parsed = z.array(AcpAvailableCommandSchema).safeParse(JSON.parse(row.commands_json));
+    return parsed.success ? parsed.data : [];
   }
 
   close(): void {

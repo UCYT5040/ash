@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { createSqliteAcpStore } from "../acp/store";
+import { probeAcpAvailableCommands } from "../acp/triage";
 import {
   detectAcpProviders,
   listProviderModels,
@@ -167,6 +168,20 @@ const triageRunSchema = z.object({
   takeover: z.boolean().optional(),
   fresh: z.boolean().optional(),
   noCache: z.boolean().optional(),
+  feedbackPrompt: z.string().min(1).max(20_000).optional(),
+});
+
+const acpChatSchema = z.object({
+  programSlug: z.string().min(1),
+  projectId: z.string().min(1),
+  message: z.string().min(1).max(20_000),
+  fresh: z.boolean().optional(),
+  takeover: z.boolean().optional(),
+});
+
+const acpCommandsProbeSchema = z.object({
+  programSlug: z.string().min(1),
+  projectId: z.string().min(1),
 });
 
 function secretSummary(cred: LoadedCredential | null) {
@@ -351,6 +366,9 @@ export async function createDaemonServer(
     credentialOptions: options.credentialOptions,
     onJobUpdate(job) {
       broadcast("job", job);
+    },
+    onAcpStream(ev) {
+      broadcast("acp", ev);
     },
   });
 
@@ -615,6 +633,78 @@ export async function createDaemonServer(
             program,
             ariBaseUrl,
             queue,
+          });
+        }
+
+        if (request.method === "GET" && pathname === "/api/ari/project") {
+          const program = url.searchParams.get("program")?.trim();
+          const projectId = url.searchParams.get("id")?.trim();
+          if (!program || !projectId) {
+            return json({ error: "Missing required query parameters: program and id" }, 400);
+          }
+
+          const ariCred = await loadAriCookie(options.credentialOptions);
+          if (!ariCred) {
+            return json({ error: "Ari session cookie is not configured." }, 400);
+          }
+
+          const ariBaseUrl = resolveBaseUrl(config);
+          const adapter = new AriAdapter({
+            baseUrl: ariBaseUrl,
+            cookie: ariCred.value,
+          });
+          const project = await adapter.getProject(program, projectId);
+
+          const auditStore = createSqliteAuditStore();
+          const acpStore = createSqliteAcpStore();
+          try {
+            const localAudit =
+              auditStore.getLatest(program, projectId, { includePartial: true })?.bundle ?? null;
+            const localRecommendation = acpStore.getLatestRecommendation(program, projectId);
+            const demoRecipe =
+              acpStore.getDemoRecipe(program, projectId) ?? localAudit?.demoRecipe ?? null;
+            const latestSession = acpStore.getLatestSession(program, projectId);
+            const acpChecks = latestSession
+              ? acpStore.getAcpCheckResults(latestSession.sessionId)
+              : [];
+
+            return json({
+              program,
+              projectId,
+              ariBaseUrl,
+              project,
+              localAudit,
+              localRecommendation,
+              demoRecipe,
+              acpChecks,
+            });
+          } finally {
+            auditStore.close();
+            acpStore.close();
+          }
+        }
+
+        if (request.method === "GET" && pathname === "/api/ari/readme") {
+          const program = url.searchParams.get("program")?.trim();
+          const projectId = url.searchParams.get("id")?.trim();
+          if (!program || !projectId) {
+            return json({ error: "Missing required query parameters: program and id" }, 400);
+          }
+
+          const ariCred = await loadAriCookie(options.credentialOptions);
+          if (!ariCred) {
+            return json({ error: "Ari session cookie is not configured." }, 400);
+          }
+
+          const adapter = new AriAdapter({
+            baseUrl: resolveBaseUrl(config),
+            cookie: ariCred.value,
+          });
+          const readme = await adapter.getReadme(program, projectId);
+          return json({
+            program,
+            projectId,
+            readme,
           });
         }
 
@@ -883,6 +973,83 @@ export async function createDaemonServer(
             ...bodyRes.data,
             source: "manual",
           });
+          return json({ ok: true, job }, 202);
+        }
+
+        // --- ACP Sessions & Direct Chat ---
+        if (request.method === "GET" && pathname === "/api/acp/sessions") {
+          const program = url.searchParams.get("program")?.trim();
+          const projectId = url.searchParams.get("id")?.trim();
+          if (!program || !projectId) {
+            return json({ error: "Missing required query parameters: program and id" }, 400);
+          }
+
+          const acpStore = createSqliteAcpStore();
+          try {
+            const sessions = acpStore.listSessions(program, projectId).map((session) => ({
+              ...session,
+              entries: acpStore.getTranscript(session.sessionId),
+            }));
+            return json({
+              program,
+              projectId,
+              configured: resolveAcpConfig(config),
+              sandboxBackend: config.runner?.backend ?? "auto",
+              availableCommands: acpStore.getAvailableCommands(program, projectId),
+              sessions,
+            });
+          } finally {
+            acpStore.close();
+          }
+        }
+
+        if (request.method === "POST" && pathname === "/api/acp/commands") {
+          const bodyRes = await parseJson(request, acpCommandsProbeSchema);
+          if (!bodyRes.ok) return withCors(bodyRes.response, cors);
+
+          const acpConfig = resolveAcpConfig(config);
+          if (!acpConfig) {
+            return json({ ok: true, availableCommands: [] });
+          }
+
+          const acpStore = createSqliteAcpStore();
+          try {
+            const availableCommands = await probeAcpAvailableCommands({
+              provider: acpConfig.provider,
+              model: acpConfig.model,
+              programSlug: bodyRes.data.programSlug,
+              projectId: bodyRes.data.projectId,
+              acpStore,
+            });
+            broadcast("acp", {
+              kind: "commands",
+              programSlug: bodyRes.data.programSlug,
+              projectId: bodyRes.data.projectId,
+              text: "",
+              commands: availableCommands,
+            });
+            return json({ ok: true, availableCommands });
+          } catch (err) {
+            return json(
+              {
+                ok: false,
+                availableCommands: acpStore.getAvailableCommands(
+                  bodyRes.data.programSlug,
+                  bodyRes.data.projectId,
+                ),
+                error: err instanceof Error ? err.message : String(err),
+              },
+              502,
+            );
+          } finally {
+            acpStore.close();
+          }
+        }
+
+        if (request.method === "POST" && pathname === "/api/acp/chat") {
+          const bodyRes = await parseJson(request, acpChatSchema);
+          if (!bodyRes.ok) return withCors(bodyRes.response, cors);
+          const job = jobs.startChatJob(bodyRes.data);
           return json({ ok: true, job }, 202);
         }
 

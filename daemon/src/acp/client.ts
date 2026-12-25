@@ -1,3 +1,4 @@
+import { AcpAvailableCommandSchema, type AcpAvailableCommand } from "@ash/shared";
 import type { AcpPermissionOption, AcpToolCallInfo } from "./permissions";
 
 export interface AcpMcpServerEnv {
@@ -52,6 +53,7 @@ export interface AcpPermissionOutcome {
 export interface AcpClientCallbacks {
   onAssistantChunk?: (text: string) => void;
   onToolUpdate?: (summary: string) => void;
+  onAvailableCommands?: (commands: AcpAvailableCommand[]) => void;
   onPermissionRequest?: (
     toolCall: AcpToolCallInfo,
     options: readonly AcpPermissionOption[],
@@ -272,8 +274,7 @@ export class AcpStdioClient {
   }
 
   private handleSessionUpdate(params: Record<string, unknown>): void {
-    const update = params.update as Record<string, unknown> | undefined;
-    if (!update) return;
+    const update = (params.update as Record<string, unknown> | undefined) ?? params;
     const sessionUpdate = update.sessionUpdate;
     if (sessionUpdate === "agent_message_chunk") {
       const content = update.content as { type?: string; text?: string } | undefined;
@@ -284,6 +285,30 @@ export class AcpStdioClient {
       const title = typeof update.title === "string" ? update.title : "tool";
       const status = typeof update.status === "string" ? update.status : "";
       this.callbacks.onToolUpdate?.(status ? `${title} [${status}]` : title);
+    } else if (sessionUpdate === "available_commands_update") {
+      const rawList = update.availableCommands;
+      if (!Array.isArray(rawList)) return;
+      const commands: AcpAvailableCommand[] = [];
+      for (const item of rawList) {
+        if (!item || typeof item !== "object") continue;
+        const rec = item as Record<string, unknown>;
+        const rawName = typeof rec.name === "string" ? rec.name.trim().replace(/^\/+/, "") : "";
+        const description = typeof rec.description === "string" ? rec.description : "";
+        const rawInput =
+          rec.input && typeof rec.input === "object"
+            ? (rec.input as Record<string, unknown>)
+            : undefined;
+        const hint = typeof rawInput?.hint === "string" ? rawInput.hint : undefined;
+        const parsed = AcpAvailableCommandSchema.safeParse({
+          name: rawName,
+          description,
+          ...(hint !== undefined ? { input: { hint } } : {}),
+        });
+        if (parsed.success) {
+          commands.push(parsed.data);
+        }
+      }
+      this.callbacks.onAvailableCommands?.(commands);
     }
   }
 

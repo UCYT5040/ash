@@ -2,7 +2,15 @@ import os from "node:os";
 import readline from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import type { Command } from "commander";
-import type { AcpSession, TranscriptEntry } from "@ash/shared";
+import {
+  resolveRejectMessagesConfig,
+  type AcpSession,
+  type TranscriptEntry,
+} from "@ash/shared";
+import {
+  buildDeterministicRejection,
+  getFailedBlockingChecks,
+} from "../../acp/deterministic";
 import { runTriage, type TriageResult } from "../../acp/triage";
 import { parseProjectTarget } from "../../ari/adapter";
 import { computeAuditFingerprint } from "../../audit/fingerprint";
@@ -46,6 +54,7 @@ interface TriageCommandOptions {
   withSubresources?: boolean;
   takeover?: boolean;
   offline?: boolean;
+  forceAcp?: boolean;
 }
 
 function parseProvider(raw: string | undefined): AcpProvider | undefined {
@@ -132,7 +141,10 @@ function formatTriageHuman(result: TriageResult): string {
 
   if (result.recommendation) {
     const rec = result.recommendation;
-    lines.push(`Recommendation: ${rec.decision.toUpperCase()} (demo: ${rec.demoExpectation})`);
+    const prefix = result.deterministicKept
+      ? "Deterministic rejection (confirmed by ACP)"
+      : "Recommendation";
+    lines.push(`${prefix}: ${rec.decision.toUpperCase()} (demo: ${rec.demoExpectation})`);
     lines.push(`Summary: ${rec.summary}`);
     if (rec.deflateSeconds && rec.deflateSeconds > 0) {
       lines.push(
@@ -178,6 +190,7 @@ export function registerTriageCommand(
     .option("--with-subresources", "fetch timeline, makers, and README before running static checks")
     .option("--takeover", "force-transfer an active coordinator lease and pull prior transcript")
     .option("--offline", "skip coordinator lease acquisition and sync even if configured")
+    .option("--force-acp", "run ACP triage even when blocking static checks fail")
     .action(async (targetInput: string, opts: TriageCommandOptions) => {
       const ctx = getContext();
       const [config, baseUrl, adapter] = await Promise.all([
@@ -189,7 +202,7 @@ export function registerTriageCommand(
       const configuredAcp = resolveAcpConfig(config);
       const provider = parseProvider(opts.provider) ?? configuredAcp?.provider;
       const model = opts.model?.trim() || configuredAcp?.model;
-      if (!provider || !model) {
+      if (opts.forceAcp && (!provider || !model)) {
         throw new UsageError(
           "ACP provider and model must be configured (`ash acp set`) or passed via --provider and --model.",
         );
@@ -453,6 +466,79 @@ export function registerTriageCommand(
           }
         }
 
+        const failedBlocking = getFailedBlockingChecks(bundle);
+        let deterministicRejection:
+          | {
+              recommendation: ReturnType<typeof buildDeterministicRejection>;
+              failedBlockingChecks: typeof failedBlocking;
+            }
+          | undefined;
+
+        if (failedBlocking.length > 0 && !opts.forceAcp) {
+          const remotePrefs = coordClient
+            ? await coordClient.getPreferences().catch(() => null)
+            : null;
+          const rejectMessages =
+            remotePrefs?.rejectMessages ?? resolveRejectMessagesConfig(config.rejectMessages);
+          const rec = buildDeterministicRejection({
+            programSlug: target.program,
+            projectId: project.ship.id,
+            commitSha,
+            failedBlockingChecks: failedBlocking,
+            rejectMessages,
+          });
+
+          if (!provider || !model) {
+            acpStore.saveRecommendation(rec);
+            if (coordClient) {
+              try {
+                await coordClient.uploadRecommendation({ recommendation: rec });
+              } catch (syncErr) {
+                ctx.output.warn(
+                  `Could not sync deterministic rejection to coordinator: ${syncErr instanceof Error ? syncErr.message : String(syncErr)}`,
+                );
+              }
+            }
+
+            releaseStatus = "completed";
+            ctx.output.info(
+              `Skipped ACP triage: ${failedBlocking.length} blocking static check(s) failed and ACP is not configured.`,
+            );
+            ctx.output.data(
+              {
+                deterministic: true,
+                audit: bundle,
+                recommendation: rec,
+                failedBlockingChecks: failedBlocking,
+              },
+              () =>
+                [
+                  `Deterministic rejection: ${bundle.projectId} (program: ${bundle.programSlug})`,
+                  `Commit: ${bundle.commitSha.slice(0, 12)}`,
+                  `Blocked by: ${failedBlocking.map((c) => `${c.title} (${c.checkId})`).join(", ")}`,
+                  "",
+                  "Draft note to maker:",
+                  rec.draftNote,
+                ].join("\n"),
+            );
+            return;
+          }
+
+          deterministicRejection = {
+            recommendation: rec,
+            failedBlockingChecks: failedBlocking,
+          };
+          ctx.output.info(
+            `${failedBlocking.length} blocking static check(s) failed — running lightweight ACP check on deterministic rejection.`,
+          );
+        }
+
+        if (!provider || !model) {
+          throw new UsageError(
+            "ACP provider and model must be configured (`ash acp set`) or passed via --provider and --model.",
+          );
+        }
+
         const mcpScriptPath = fileURLToPath(new URL("../../index.ts", import.meta.url));
         const ownerReviewerId = coordReviewerId;
         const ownerDaemonId = coordDaemonId;
@@ -473,6 +559,7 @@ export function registerTriageCommand(
           forceFresh: Boolean(opts.fresh || opts.takeover),
           timeoutMs: parseTimeoutMs(opts.timeout),
           remoteHandoffTranscript,
+          deterministicRejection,
           acpStore,
           mcpScriptPath,
           onStatus: (msg) => ctx.output.info(msg),

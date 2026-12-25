@@ -3,12 +3,15 @@ import {
   AcpSessionSchema,
   AuditBundleSchema,
   DaemonLeaseSchema,
+  defaultRejectMessagesConfig,
   DemoRecipeSchema,
   DemoStateSchema,
+  formatRejectionMessage,
   HumanReviewSchema,
   LeaseAcquireResponseSchema,
   ProjectAssignmentSchema,
   RecommendationSchema,
+  resolveRejectMessagesConfig,
   ReviewerClaimSchema,
   SseEventSchema,
   TranscriptEntrySchema,
@@ -182,5 +185,47 @@ describe("@ash/shared contracts", () => {
     ).toBe("heartbeat");
 
     expect(SseEventSchema.safeParse({ event: "unknown", data: {} }).success).toBe(false);
+  });
+
+  test("formatRejectionMessage supports spaces, lines, and dash-bullets plus partial config merge", () => {
+    const defaults = defaultRejectMessagesConfig();
+    expect(
+      formatRejectionMessage(
+        { ...defaults, joinStyle: "spaces" },
+        { decision: "rejected", failedChecks: [{ checkId: "readme-exists" }] },
+      ),
+    ).toBe("Hi, Please add a README! Fix and reship!");
+
+    expect(
+      formatRejectionMessage(
+        { ...defaults, joinStyle: "bullets" },
+        { decision: "rejected", failedChecks: [{ checkId: "readme-exists" }] },
+      ),
+    ).toBe("Hi,\n- Please add a README!\nFix and reship!");
+
+    expect(
+      formatRejectionMessage(
+        { ...defaults, joinStyle: "lines" },
+        { decision: "rejected", failedChecks: [{ checkId: "readme-exists" }] },
+      ),
+    ).toBe("Hi,\nPlease add a README!\nFix and reship!");
+
+    const custom = resolveRejectMessagesConfig({
+      changesLeadIn: "Hey there,",
+      changesExit: "",
+      joinStyle: "bullets",
+      checkMessages: { "readme-exists": "Add a clear README." },
+    });
+    expect(custom.rejectionLeadIn).toBe("Hi,");
+    expect(custom.checkMessages["source-code"]).toBe(defaults.checkMessages["source-code"]);
+    expect(
+      formatRejectionMessage(custom, {
+        decision: "changes",
+        failedChecks: [
+          { checkId: "readme-exists" },
+          { checkId: "custom-blocker", summary: "Custom blocker summary." },
+        ],
+      }),
+    ).toBe("Hey there,\n- Add a clear README.\n- Custom blocker summary.");
   });
 });

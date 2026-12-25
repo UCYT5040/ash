@@ -387,6 +387,59 @@ describe("daemon HTTP server", () => {
         headers: authHeaders,
       });
       expect(queueNoCookie.status).toBe(400);
+
+      // /api/ari/project and /api/ari/readme validate required params and missing Ari cookie.
+      expect(
+        (await fetch(`${handle.url}/api/ari/project`, { headers: authHeaders })).status,
+      ).toBe(400);
+      expect(
+        (await fetch(`${handle.url}/api/ari/project?program=demo&id=p1`, { headers: authHeaders }))
+          .status,
+      ).toBe(400);
+      expect(
+        (await fetch(`${handle.url}/api/ari/readme?program=demo`, { headers: authHeaders })).status,
+      ).toBe(400);
+      expect(
+        (await fetch(`${handle.url}/api/ari/readme?program=demo&id=p1`, { headers: authHeaders }))
+          .status,
+      ).toBe(400);
+
+      // /api/acp/sessions, /api/acp/commands, and /api/acp/chat validation.
+      expect(
+        (await fetch(`${handle.url}/api/acp/sessions`, { headers: authHeaders })).status,
+      ).toBe(400);
+      const sessRes = await fetch(`${handle.url}/api/acp/sessions?program=demo&id=p1`, {
+        headers: authHeaders,
+      });
+      expect(sessRes.status).toBe(200);
+      const sessBody = (await sessRes.json()) as {
+        sessions: unknown[];
+        availableCommands: unknown[];
+      };
+      expect(sessBody.sessions).toEqual([]);
+      expect(sessBody.availableCommands).toEqual([]);
+
+      const badCommandsRes = await fetch(`${handle.url}/api/acp/commands`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ programSlug: "demo" }),
+      });
+      expect(badCommandsRes.status).toBe(400);
+
+      const unconfiguredCommandsRes = await fetch(`${handle.url}/api/acp/commands`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ programSlug: "demo", projectId: "p1" }),
+      });
+      expect(unconfiguredCommandsRes.status).toBe(200);
+      expect(await unconfiguredCommandsRes.json()).toEqual({ ok: true, availableCommands: [] });
+
+      const badChatRes = await fetch(`${handle.url}/api/acp/chat`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ programSlug: "demo", projectId: "p1", message: "" }),
+      });
+      expect(badChatRes.status).toBe(400);
     } finally {
       await handle.stop();
     }

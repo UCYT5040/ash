@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type {
+  AcpAvailableCommand,
   AcpSession,
   AriProject,
   AuditBundle,
+  CheckResult,
   DemoRecipe,
   Recommendation,
   TranscriptEntry,
@@ -27,6 +29,7 @@ export interface BuildTriagePromptInput {
   demoRecipe: DemoRecipe | null;
   runnerBackend: string | null;
   handoffTranscript?: readonly TranscriptEntry[];
+  feedbackPrompt?: string;
 }
 
 export function formatTranscriptHandoff(entries: readonly TranscriptEntry[], maxChars = 6000): string {
@@ -86,6 +89,69 @@ export function buildTriagePrompt(input: BuildTriagePromptInput): string {
     );
   }
 
+  if (input.feedbackPrompt?.trim()) {
+    sections.push(
+      "",
+      "Human Reviewer Feedback & Requested Changes:",
+      input.feedbackPrompt.trim(),
+      "",
+      "Please carefully address every feedback item above, update any affected ACP checks via `record_acp_check` or DemoRecipe via `set_demo_recipe`, and call `submit_recommendation` with a revised recommendation.",
+    );
+  }
+
+  return sections.join("\n");
+}
+
+export interface BuildDeterministicRejectionReviewPromptInput {
+  programSlug: string;
+  project: AriProject;
+  audit: AuditBundle;
+  failedBlockingChecks: readonly CheckResult[];
+  deterministicRejection: Recommendation;
+  runnerBackend: string | null;
+  handoffTranscript?: readonly TranscriptEntry[];
+}
+
+export function buildDeterministicRejectionReviewPrompt(
+  input: BuildDeterministicRejectionReviewPromptInput,
+): string {
+  const { project, failedBlockingChecks, deterministicRejection, runnerBackend, handoffTranscript } =
+    input;
+
+  const checkSections: string[] = [];
+  for (const check of failedBlockingChecks) {
+    checkSections.push(`- ${check.title} (${check.checkId}): ${check.summary}`);
+    for (const ev of (check.evidence ?? []).slice(0, 3)) {
+      checkSections.push(`  - ${ev.label}: ${ev.value.slice(0, 200)}`);
+    }
+  }
+
+  const sections: string[] = [
+    `You are doing a quick sanity check on a deterministic rejection for Hack Club Ari submission "${project.ship.title}" (id: ${project.ship.id}, program: ${input.programSlug}).`,
+    `Repo: ${project.ship.repoUrl}`,
+    `Demo: ${project.ship.demoUrl ?? "(none)"}`,
+    "",
+    "Failed blocking static check(s):",
+    ...checkSections,
+    "",
+    "Prepared deterministic rejection note:",
+    deterministicRejection.draftNote,
+    "",
+    `Execution sandbox: ${runnerBackend ? `ASH MCP run_command uses "${runnerBackend}"` : "No sandboxed CommandRunner available"}. You may call \`get_submission_context\`, \`list_repo_files\`, or \`read_repo_file\` only if needed to verify whether a blocking check might be wrong.`,
+    "",
+    "Instructions:",
+    "- Unless there is a clear circumstance that proves a blocking check wrong (a false positive), do not do anything: do NOT call `record_acp_check`, `submit_recommendation`, `set_demo_recipe`, or `save_browser_script`. Just briefly confirm that the deterministic rejection stands.",
+    "- Only if concrete evidence proves the failed blocking check(s) wrong: explain why, record all 9 ACP checks via `record_acp_check`, and call `submit_recommendation` (dismissing the false-positive check(s) in `flagDispositions`) to supersede the deterministic rejection.",
+  ];
+
+  if (handoffTranscript && handoffTranscript.length > 0) {
+    sections.push(
+      "",
+      "Prior session transcript excerpt:",
+      formatTranscriptHandoff(handoffTranscript),
+    );
+  }
+
   return sections.join("\n");
 }
 
@@ -127,10 +193,16 @@ export interface RunTriageOptions {
   forceFresh?: boolean;
   timeoutMs?: number;
   remoteHandoffTranscript?: TranscriptEntry[];
+  feedbackPrompt?: string;
+  deterministicRejection?: {
+    recommendation: Recommendation;
+    failedBlockingChecks: readonly CheckResult[];
+  };
   acpStore: AcpStore;
   mcpScriptPath: string;
   onAssistantChunk?: (text: string) => void;
   onToolUpdate?: (summary: string) => void;
+  onAvailableCommands?: (commands: AcpAvailableCommand[]) => void;
   onStatus?: (message: string) => void;
   confirmUnsandboxed?: (reason: string, command?: string) => Promise<boolean>;
 }
@@ -144,6 +216,7 @@ export interface TriageResult {
   resumed: boolean;
   handedOff: boolean;
   followUpSent: boolean;
+  deterministicKept?: boolean;
   assistantText: string;
 }
 
@@ -279,6 +352,14 @@ export async function runTriage(options: RunTriageOptions): Promise<TriageResult
       onToolUpdate(summary) {
         options.onToolUpdate?.(summary);
       },
+      onAvailableCommands(commands) {
+        options.acpStore.saveAvailableCommands(
+          options.programSlug,
+          options.project.ship.id,
+          commands,
+        );
+        options.onAvailableCommands?.(commands);
+      },
       onPermissionRequest: handlePermission,
     },
   });
@@ -354,14 +435,37 @@ export async function runTriage(options: RunTriageOptions): Promise<TriageResult
       options.acpStore.getDemoRecipe(options.programSlug, options.project.ship.id) ??
       options.audit.demoRecipe;
 
-    const promptText = buildTriagePrompt({
-      programSlug: options.programSlug,
-      project: options.project,
-      audit: options.audit,
-      demoRecipe: activeRecipe,
-      runnerBackend: options.sandboxBackend,
-      handoffTranscript: resumed ? undefined : handoffTranscript,
-    });
+    const isDeterministicReview =
+      Boolean(options.deterministicRejection) && !(resumed && options.feedbackPrompt?.trim());
+
+    const promptText =
+      resumed && options.feedbackPrompt?.trim()
+        ? [
+            `Human reviewer feedback for re-triage of "${options.project.ship.title}" (${options.programSlug}/${options.project.ship.id}):`,
+            "",
+            options.feedbackPrompt.trim(),
+            "",
+            "Please address every item above, update any affected ACP checks (`record_acp_check`) or DemoRecipe (`set_demo_recipe`) if needed, and call `submit_recommendation` with a revised recommendation reflecting this feedback.",
+          ].join("\n")
+        : isDeterministicReview && options.deterministicRejection
+          ? buildDeterministicRejectionReviewPrompt({
+              programSlug: options.programSlug,
+              project: options.project,
+              audit: options.audit,
+              failedBlockingChecks: options.deterministicRejection.failedBlockingChecks,
+              deterministicRejection: options.deterministicRejection.recommendation,
+              runnerBackend: options.sandboxBackend,
+              handoffTranscript: resumed ? undefined : handoffTranscript,
+            })
+          : buildTriagePrompt({
+              programSlug: options.programSlug,
+              project: options.project,
+              audit: options.audit,
+              demoRecipe: activeRecipe,
+              runnerBackend: options.sandboxBackend,
+              handoffTranscript: resumed ? undefined : handoffTranscript,
+              feedbackPrompt: options.feedbackPrompt,
+            });
 
     options.acpStore.appendTranscript(sessionId, "user", promptText);
     await client.prompt(activeAcpSessionId, promptText, options.timeoutMs ?? 300_000);
@@ -383,6 +487,32 @@ export async function runTriage(options: RunTriageOptions): Promise<TriageResult
     };
 
     let state = findMissing();
+
+    // If reviewing a deterministic rejection and ACP did nothing, keep the deterministic rejection.
+    if (isDeterministicReview && options.deterministicRejection && !state.recForSession && state.checks.length === 0) {
+      const savedRec: Recommendation = {
+        ...options.deterministicRejection.recommendation,
+        sessionId,
+      };
+      options.acpStore.saveRecommendation(savedRec);
+      options.acpStore.updateSessionStatus(sessionId, "completed", {
+        acpSessionId: activeAcpSessionId,
+        lastCommitSha: options.commitSha,
+      });
+      return {
+        session: options.acpStore.getSession(sessionId)!,
+        audit: options.audit,
+        recommendation: savedRec,
+        acpChecks: [],
+        missingAcpChecks: [],
+        resumed,
+        handedOff,
+        followUpSent: false,
+        deterministicKept: true,
+        assistantText: assistantBuffer.trim(),
+      };
+    }
+
     if (state.missing.length > 0 || !state.recForSession) {
       followUpSent = true;
       const followUp = buildMissingChecksFollowUpPrompt(
@@ -402,6 +532,17 @@ export async function runTriage(options: RunTriageOptions): Promise<TriageResult
       state = findMissing();
     }
 
+    let finalRec = state.recForSession;
+    let deterministicKept = false;
+    if (isDeterministicReview && options.deterministicRejection && !finalRec) {
+      finalRec = {
+        ...options.deterministicRejection.recommendation,
+        sessionId,
+      };
+      options.acpStore.saveRecommendation(finalRec);
+      deterministicKept = true;
+    }
+
     options.acpStore.updateSessionStatus(sessionId, "completed", {
       acpSessionId: activeAcpSessionId,
       lastCommitSha: options.commitSha,
@@ -411,12 +552,13 @@ export async function runTriage(options: RunTriageOptions): Promise<TriageResult
     return {
       session: finalSession,
       audit: options.audit,
-      recommendation: state.recForSession,
+      recommendation: finalRec,
       acpChecks: state.checks,
       missingAcpChecks: state.missing,
       resumed,
       handedOff,
       followUpSent,
+      ...(isDeterministicReview ? { deterministicKept } : {}),
       assistantText: assistantBuffer.trim(),
     };
   } catch (err) {
@@ -424,6 +566,340 @@ export async function runTriage(options: RunTriageOptions): Promise<TriageResult
       lastCommitSha: options.commitSha,
     });
     throw err;
+  } finally {
+    await client.close();
+  }
+}
+
+export interface RunAcpChatOptions {
+  provider: AcpProvider;
+  model: string;
+  programSlug: string;
+  project: AriProject;
+  commitSha: string;
+  repoPath: string | null;
+  message: string;
+  ownerReviewerId: string;
+  ownerDaemonId: string;
+  sandboxBackend: string | null;
+  bottleName?: string;
+  configPathOverride?: string;
+  forceFresh?: boolean;
+  timeoutMs?: number;
+  remoteHandoffTranscript?: TranscriptEntry[];
+  acpStore: AcpStore;
+  mcpScriptPath: string;
+  onAssistantChunk?: (text: string) => void;
+  onToolUpdate?: (summary: string) => void;
+  onAvailableCommands?: (commands: AcpAvailableCommand[]) => void;
+  onStatus?: (message: string) => void;
+  confirmUnsandboxed?: (reason: string, command?: string) => Promise<boolean>;
+}
+
+export interface AcpChatResult {
+  session: AcpSession;
+  assistantText: string;
+  recommendation: Recommendation | null;
+  acpChecks: StoredAcpCheckResult[];
+  resumed: boolean;
+  handedOff: boolean;
+}
+
+export async function runAcpChatTurn(options: RunAcpChatOptions): Promise<AcpChatResult> {
+  const detected = detectAcpProviders().find((p) => p.id === options.provider);
+  if (!detected) {
+    throw new Error(
+      `ACP provider "${options.provider}" is not installed on PATH. Run \`ash acp providers\` to inspect available providers.`,
+    );
+  }
+
+  const now = new Date().toISOString();
+  const priorSession = options.acpStore.getLatestSession(
+    options.programSlug,
+    options.project.ship.id,
+  );
+  const canTryResume =
+    !options.forceFresh &&
+    Boolean(priorSession?.acpSessionId) &&
+    priorSession?.ownerReviewerId === options.ownerReviewerId;
+  const shouldHandoff = Boolean(
+    (priorSession && (!canTryResume || priorSession.ownerReviewerId !== options.ownerReviewerId)) ||
+      (options.remoteHandoffTranscript && options.remoteHandoffTranscript.length > 0),
+  );
+
+  let sessionId = canTryResume ? priorSession!.sessionId : randomUUID();
+  let handedOffFromSessionId: string | null = shouldHandoff ? priorSession!.sessionId : null;
+  let handoffTranscript: TranscriptEntry[] = [];
+
+  if (priorSession) {
+    handoffTranscript = options.acpStore.getTranscript(priorSession.sessionId);
+  }
+  if (handoffTranscript.length === 0 && options.remoteHandoffTranscript?.length) {
+    handoffTranscript = options.remoteHandoffTranscript;
+  }
+
+  const session: AcpSession = {
+    sessionId,
+    acpSessionId: canTryResume ? priorSession!.acpSessionId : null,
+    programSlug: options.programSlug,
+    projectId: options.project.ship.id,
+    ownerReviewerId: options.ownerReviewerId,
+    ownerDaemonId: options.ownerDaemonId,
+    handedOffFromSessionId,
+    status: "running",
+    lastCommitSha: options.commitSha,
+    createdAt: canTryResume ? priorSession!.createdAt : now,
+    updatedAt: now,
+  };
+  options.acpStore.upsertSession(session);
+
+  let assistantBuffer = "";
+  const handlePermission = async (
+    toolCall: AcpToolCallInfo,
+    permOptions: readonly AcpPermissionOption[],
+  ) => {
+    const evalResult = evaluatePermissionRequest(toolCall, {
+      mcpRunnerBackend: options.sandboxBackend,
+    });
+    let allow = evalResult.decision === "allow";
+    if (evalResult.decision === "prompt") {
+      allow = options.confirmUnsandboxed
+        ? await options.confirmUnsandboxed(evalResult.reason, evalResult.command)
+        : false;
+    }
+    const optionId = pickPermissionOptionId(permOptions, allow);
+    options.acpStore.appendTranscript(
+      sessionId,
+      "system",
+      `permission ${allow ? "ALLOW" : "DENY"}: ${toolCall.title ?? toolCall.kind ?? "tool"} (${evalResult.reason})`,
+    );
+    return optionId ? { optionId } : { optionId: null, cancelled: true };
+  };
+
+  const launchArgs = buildAcpLaunchArgs(options.provider, detected.binaryPath, options.model);
+  const client = new AcpStdioClient(launchArgs, {
+    cwd: options.repoPath ?? process.cwd(),
+    callbacks: {
+      onAssistantChunk(text) {
+        assistantBuffer += text;
+        options.onAssistantChunk?.(text);
+      },
+      onToolUpdate(summary) {
+        options.onToolUpdate?.(summary);
+      },
+      onAvailableCommands(commands) {
+        options.acpStore.saveAvailableCommands(
+          options.programSlug,
+          options.project.ship.id,
+          commands,
+        );
+        options.onAvailableCommands?.(commands);
+      },
+      onPermissionRequest: handlePermission,
+    },
+  });
+
+  let resumed = false;
+  let handedOff = shouldHandoff;
+
+  try {
+    options.onStatus?.(`Connecting to ${detected.label} ACP (${options.model})...`);
+    const init = await client.initialize();
+    const mcpArgs = [
+      ...(options.configPathOverride ? ["--config", options.configPathOverride] : []),
+      "mcp",
+      "--program",
+      options.programSlug,
+      "--project",
+      options.project.ship.id,
+      "--session",
+      sessionId,
+      "--commit",
+      options.commitSha,
+      ...(options.repoPath ? ["--repo", options.repoPath] : []),
+      ...(options.sandboxBackend ? ["--sandbox", options.sandboxBackend] : []),
+      ...(options.bottleName ? ["--bottle", options.bottleName] : []),
+    ];
+    const mcpServers: AcpMcpServerConfig[] = [
+      {
+        name: "ash",
+        command: process.execPath,
+        args: mcpArgs,
+        env: buildMcpEnv(options.configPathOverride),
+      },
+    ];
+    const cwd = options.repoPath ?? process.cwd();
+
+    let acpSessionResult = null;
+    if (canTryResume && priorSession?.acpSessionId) {
+      const supportsLoad = Boolean(init.agentCapabilities?.loadSession);
+      const supportsResume = Boolean(init.agentCapabilities?.sessionCapabilities?.resume);
+      if (supportsLoad || supportsResume) {
+        try {
+          acpSessionResult = supportsLoad
+            ? await client.loadSession(priorSession.acpSessionId, cwd, mcpServers)
+            : await client.resumeSession(priorSession.acpSessionId, cwd, mcpServers);
+          resumed = true;
+          options.onStatus?.(`Resumed session ${acpSessionResult.sessionId}.`);
+        } catch (err) {
+          options.onStatus?.(
+            `Could not resume prior session (${err instanceof Error ? err.message : String(err)}); starting fresh with handoff.`,
+          );
+          handedOff = true;
+          handedOffFromSessionId = priorSession.sessionId;
+          sessionId = randomUUID();
+          options.acpStore.upsertSession({
+            ...session,
+            sessionId,
+            acpSessionId: null,
+            handedOffFromSessionId,
+            createdAt: now,
+            updatedAt: new Date().toISOString(),
+          });
+          mcpServers[0]!.args = [
+            ...(options.configPathOverride ? ["--config", options.configPathOverride] : []),
+            "mcp",
+            "--program",
+            options.programSlug,
+            "--project",
+            options.project.ship.id,
+            "--session",
+            sessionId,
+            "--commit",
+            options.commitSha,
+            ...(options.repoPath ? ["--repo", options.repoPath] : []),
+            ...(options.sandboxBackend ? ["--sandbox", options.sandboxBackend] : []),
+            ...(options.bottleName ? ["--bottle", options.bottleName] : []),
+          ];
+        }
+      }
+    }
+
+    if (!acpSessionResult) {
+      acpSessionResult = await client.newSession(cwd, mcpServers);
+      options.onStatus?.(`Started session ${acpSessionResult.sessionId}.`);
+    }
+
+    const activeAcpSessionId = acpSessionResult.sessionId || priorSession?.acpSessionId || sessionId;
+    options.acpStore.updateSessionStatus(sessionId, "running", {
+      acpSessionId: activeAcpSessionId,
+      lastCommitSha: options.commitSha,
+    });
+
+    await client.setModel(activeAcpSessionId, options.model, acpSessionResult.configOptions);
+
+    const promptText =
+      !resumed && handoffTranscript.length > 0
+        ? [
+            `Continuing review discussion for Ari submission "${options.project.ship.title}" (${options.programSlug}/${options.project.ship.id}).`,
+            "Prior session transcript excerpt:",
+            formatTranscriptHandoff(handoffTranscript),
+            "",
+            "Reviewer message:",
+            options.message.trim(),
+          ].join("\n")
+        : options.message.trim();
+
+    options.acpStore.appendTranscript(sessionId, "user", options.message.trim());
+    options.onStatus?.("Waiting for agent response...");
+    await client.prompt(activeAcpSessionId, promptText, options.timeoutMs ?? 300_000);
+    if (assistantBuffer.trim()) {
+      options.acpStore.appendTranscript(sessionId, "assistant", assistantBuffer.trim());
+    }
+
+    options.acpStore.updateSessionStatus(sessionId, "completed", {
+      acpSessionId: activeAcpSessionId,
+      lastCommitSha: options.commitSha,
+    });
+
+    const finalSession = options.acpStore.getSession(sessionId)!;
+    const recommendation = options.acpStore.getLatestRecommendation(
+      options.programSlug,
+      options.project.ship.id,
+    );
+    const acpChecks = options.acpStore.getAcpCheckResults(sessionId);
+
+    return {
+      session: finalSession,
+      assistantText: assistantBuffer.trim(),
+      recommendation,
+      acpChecks,
+      resumed,
+      handedOff,
+    };
+  } catch (err) {
+    options.acpStore.updateSessionStatus(sessionId, "error", {
+      lastCommitSha: options.commitSha,
+    });
+    throw err;
+  } finally {
+    await client.close();
+  }
+}
+
+export interface ProbeAcpCommandsOptions {
+  provider: AcpProvider;
+  model: string;
+  programSlug: string;
+  projectId: string;
+  cwd?: string;
+  acpStore: AcpStore;
+  waitMs?: number;
+}
+
+export async function probeAcpAvailableCommands(
+  options: ProbeAcpCommandsOptions,
+): Promise<AcpAvailableCommand[]> {
+  const detected = detectAcpProviders().find((p) => p.id === options.provider);
+  if (!detected) {
+    throw new Error(
+      `ACP provider "${options.provider}" is not installed on PATH. Run \`ash acp providers\` to inspect available providers.`,
+    );
+  }
+
+  let received: AcpAvailableCommand[] | null = null;
+  let resolveCommands: (() => void) | null = null;
+  const commandsPromise = new Promise<void>((resolve) => {
+    resolveCommands = resolve;
+  });
+
+  const launchArgs = buildAcpLaunchArgs(options.provider, detected.binaryPath, options.model);
+  const client = new AcpStdioClient(launchArgs, {
+    cwd: options.cwd ?? process.cwd(),
+    callbacks: {
+      onAvailableCommands(commands) {
+        received = commands;
+        resolveCommands?.();
+        resolveCommands = null;
+      },
+    },
+  });
+
+  try {
+    await client.initialize();
+    const sessionRes = await client.newSession(options.cwd ?? process.cwd(), []);
+    if (sessionRes.sessionId && options.model) {
+      await client
+        .setModel(sessionRes.sessionId, options.model, sessionRes.configOptions)
+        .catch(() => false);
+    }
+
+    if (received === null) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        commandsPromise,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, options.waitMs ?? 1500);
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+    }
+
+    if (received !== null) {
+      options.acpStore.saveAvailableCommands(options.programSlug, options.projectId, received);
+      return received;
+    }
+    return options.acpStore.getAvailableCommands(options.programSlug, options.projectId);
   } finally {
     await client.close();
   }

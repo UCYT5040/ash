@@ -1,8 +1,17 @@
 import { randomUUID } from "node:crypto";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
-import type { AcpSession, TranscriptEntry } from "@ash/shared";
-import { runTriage } from "../acp/triage";
+import {
+  resolveRejectMessagesConfig,
+  type AcpAvailableCommand,
+  type AcpSession,
+  type TranscriptEntry,
+} from "@ash/shared";
+import {
+  buildDeterministicRejection,
+  getFailedBlockingChecks,
+} from "../acp/deterministic";
+import { runAcpChatTurn, runTriage } from "../acp/triage";
 import { createSqliteAcpStore } from "../acp/store";
 import { AriAdapter } from "../ari/adapter";
 import { computeAuditFingerprint } from "../audit/fingerprint";
@@ -33,9 +42,18 @@ import { detectDemoRecipe } from "../runner/detect-recipe";
 import { resolveBottlesRunner, resolveCommandRunner } from "../runner/resolve";
 import type { CoordinatorBridge } from "./bridge";
 
-export type DaemonJobKind = "check" | "triage";
+export type DaemonJobKind = "check" | "triage" | "chat";
 export type DaemonJobSource = "manual" | "background";
 export type DaemonJobStatus = "queued" | "running" | "completed" | "failed" | "skipped";
+
+export interface AcpStreamEvent {
+  kind: "chunk" | "tool" | "status" | "commands" | "done" | "error";
+  programSlug: string;
+  projectId: string;
+  sessionId?: string;
+  text: string;
+  commands?: AcpAvailableCommand[];
+}
 
 export interface DaemonJob {
   id: string;
@@ -58,6 +76,7 @@ export interface DaemonJobManagerOptions {
   skipCooldownMs?: number;
   maxHistory?: number;
   onJobUpdate?: (job: DaemonJob) => void;
+  onAcpStream?: (event: AcpStreamEvent) => void;
 }
 
 const DEFAULT_POLL_INTERVAL_MS = 30_000;
@@ -72,6 +91,7 @@ export class DaemonJobManager {
   private readonly skipCooldownMs: number;
   private readonly maxHistory: number;
   private readonly onJobUpdate?: (job: DaemonJob) => void;
+  private readonly onAcpStream?: (event: AcpStreamEvent) => void;
 
   private readonly jobs = new Map<string, DaemonJob>();
   private readonly inFlightKeys = new Map<string, string>();
@@ -89,6 +109,7 @@ export class DaemonJobManager {
     this.skipCooldownMs = options.skipCooldownMs ?? DEFAULT_SKIP_COOLDOWN_MS;
     this.maxHistory = options.maxHistory ?? DEFAULT_MAX_HISTORY;
     this.onJobUpdate = options.onJobUpdate;
+    this.onAcpStream = options.onAcpStream;
   }
 
   private jobKey(programSlug: string, projectId: string): string {
@@ -351,6 +372,7 @@ export class DaemonJobManager {
     takeover?: boolean;
     fresh?: boolean;
     noCache?: boolean;
+    feedbackPrompt?: string;
   }): DaemonJob {
     const key = this.jobKey(opts.programSlug, opts.projectId);
     const activeId = this.inFlightKeys.get(key);
@@ -391,6 +413,7 @@ export class DaemonJobManager {
       takeover?: boolean;
       fresh?: boolean;
       noCache?: boolean;
+      feedbackPrompt?: string;
     },
   ): Promise<void> {
     const key = this.jobKey(opts.programSlug, opts.projectId);
@@ -404,10 +427,6 @@ export class DaemonJobManager {
 
     try {
       const config = await readConfig(this.configPath);
-      const acpConfig = resolveAcpConfig(config);
-      if (!acpConfig) {
-        throw new Error("ACP provider and model are not configured.");
-      }
 
       if (coord) {
         try {
@@ -569,6 +588,65 @@ export class DaemonJobManager {
         }
       }
 
+      const failedBlocking = getFailedBlockingChecks(bundle);
+      const acpConfig = resolveAcpConfig(config);
+      let deterministicRejection:
+        | {
+            recommendation: ReturnType<typeof buildDeterministicRejection>;
+            failedBlockingChecks: typeof failedBlocking;
+          }
+        | undefined;
+
+      if (failedBlocking.length > 0 && !opts.feedbackPrompt) {
+        const remotePrefs = coord
+          ? await coord.client.getPreferences().catch(() => null)
+          : null;
+        const rejectMessages =
+          remotePrefs?.rejectMessages ?? resolveRejectMessagesConfig(config.rejectMessages);
+        const rec = buildDeterministicRejection({
+          programSlug: opts.programSlug,
+          projectId: project.ship.id,
+          commitSha,
+          failedBlockingChecks: failedBlocking,
+          rejectMessages,
+        });
+
+        if (!acpConfig) {
+          acpStore.saveRecommendation(rec);
+          if (coord) {
+            try {
+              await coord.client.uploadRecommendation({ recommendation: rec });
+            } catch {
+              // Best-effort sync
+            }
+          }
+
+          this.onAcpStream?.({
+            kind: "done",
+            programSlug: opts.programSlug,
+            projectId: opts.projectId,
+            text: "Deterministic rejection generated from failed blocking static checks.",
+          });
+
+          releaseStatus = "completed";
+          this.updateJob(jobId, {
+            status: "completed",
+            finishedAt: new Date().toISOString(),
+            summary: `Deterministic REJECTED: ${rec.summary}`,
+          });
+          return;
+        }
+
+        deterministicRejection = {
+          recommendation: rec,
+          failedBlockingChecks: failedBlocking,
+        };
+      }
+
+      if (!acpConfig) {
+        throw new Error("ACP provider and model are not configured.");
+      }
+
       const mcpScriptPath = fileURLToPath(new URL("../index.ts", import.meta.url));
       const ownerReviewerId =
         coord?.reviewerId ||
@@ -593,10 +671,53 @@ export class DaemonJobManager {
         configPathOverride: this.configPath,
         forceFresh: Boolean(opts.fresh || opts.takeover),
         remoteHandoffTranscript,
+        feedbackPrompt: opts.feedbackPrompt,
+        deterministicRejection,
         acpStore,
         mcpScriptPath,
+        onAssistantChunk: (text) => {
+          this.onAcpStream?.({
+            kind: "chunk",
+            programSlug: opts.programSlug,
+            projectId: opts.projectId,
+            text,
+          });
+        },
+        onToolUpdate: (text) => {
+          this.onAcpStream?.({
+            kind: "tool",
+            programSlug: opts.programSlug,
+            projectId: opts.projectId,
+            text,
+          });
+        },
+        onAvailableCommands: (commands) => {
+          this.onAcpStream?.({
+            kind: "commands",
+            programSlug: opts.programSlug,
+            projectId: opts.projectId,
+            text: "",
+            commands,
+          });
+        },
+        onStatus: (text) => {
+          this.onAcpStream?.({
+            kind: "status",
+            programSlug: opts.programSlug,
+            projectId: opts.projectId,
+            text,
+          });
+        },
         // Never block a daemon/background job waiting for stdin permission prompts.
         confirmUnsandboxed: async () => false,
+      });
+
+      this.onAcpStream?.({
+        kind: "done",
+        programSlug: opts.programSlug,
+        projectId: opts.projectId,
+        sessionId: result.session.sessionId,
+        text: "Triage completed.",
       });
 
       if (coord) {
@@ -620,18 +741,30 @@ export class DaemonJobManager {
       }
 
       releaseStatus = "completed";
+      const jobSummary = !result.recommendation
+        ? "Triage completed without recommendation."
+        : result.deterministicKept
+          ? `Deterministic REJECTED: ${result.recommendation.summary}`
+          : deterministicRejection
+            ? `${result.recommendation.decision.toUpperCase()} (ACP overrode blocking check): ${result.recommendation.summary}`
+            : `${result.recommendation.decision.toUpperCase()}: ${result.recommendation.summary}`;
       this.updateJob(jobId, {
         status: "completed",
         finishedAt: new Date().toISOString(),
-        summary: result.recommendation
-          ? `${result.recommendation.decision.toUpperCase()}: ${result.recommendation.summary}`
-          : "Triage completed without recommendation.",
+        summary: jobSummary,
       });
     } catch (err) {
+      const errorText = err instanceof Error ? err.message : String(err);
+      this.onAcpStream?.({
+        kind: "error",
+        programSlug: opts.programSlug,
+        projectId: opts.projectId,
+        text: errorText,
+      });
       this.updateJob(jobId, {
         status: "failed",
         finishedAt: new Date().toISOString(),
-        error: err instanceof Error ? err.message : String(err),
+        error: errorText,
       });
     } finally {
       if (heartbeatTimer) clearInterval(heartbeatTimer);
@@ -641,6 +774,222 @@ export class DaemonJobManager {
           .catch(() => {});
       }
       auditStore.close();
+      acpStore.close();
+    }
+  }
+
+  startChatJob(opts: {
+    programSlug: string;
+    projectId: string;
+    message: string;
+    fresh?: boolean;
+    takeover?: boolean;
+  }): DaemonJob {
+    const key = this.jobKey(opts.programSlug, opts.projectId);
+    const activeId = this.inFlightKeys.get(key);
+    if (activeId) {
+      const active = this.jobs.get(activeId);
+      if (active) return { ...active };
+    }
+
+    const job = this.recordJob({
+      id: randomUUID(),
+      kind: "chat",
+      source: "manual",
+      programSlug: opts.programSlug,
+      projectId: opts.projectId,
+      status: "running",
+      startedAt: new Date().toISOString(),
+      finishedAt: null,
+      error: null,
+      summary: null,
+    });
+    this.inFlightKeys.set(key, job.id);
+
+    void this.runChatJobInternal(job.id, opts).finally(() => {
+      if (this.inFlightKeys.get(key) === job.id) {
+        this.inFlightKeys.delete(key);
+      }
+    });
+
+    return job;
+  }
+
+  private async runChatJobInternal(
+    jobId: string,
+    opts: {
+      programSlug: string;
+      projectId: string;
+      message: string;
+      fresh?: boolean;
+      takeover?: boolean;
+    },
+  ): Promise<void> {
+    const acpStore = createSqliteAcpStore();
+    const coord = this.bridge.getClient();
+    let remoteHandoffTranscript: TranscriptEntry[] | undefined;
+
+    try {
+      const config = await readConfig(this.configPath);
+      const acpConfig = resolveAcpConfig(config);
+      if (!acpConfig) {
+        throw new Error("ACP provider and model are not configured.");
+      }
+
+      if (coord && opts.takeover) {
+        try {
+          const snap = (await coord.client.getProjectSnapshot(
+            opts.programSlug,
+            opts.projectId,
+          )) as { latestSession?: AcpSession | null };
+          if (snap.latestSession?.sessionId) {
+            remoteHandoffTranscript = await coord.client.getTranscript(
+              snap.latestSession.sessionId,
+            );
+          }
+        } catch {
+          // continue without prior remote transcript
+        }
+      }
+
+      const adapter = await this.getAriAdapter(config);
+      const [project, currentUser] = await Promise.all([
+        adapter.getProject(opts.programSlug, opts.projectId),
+        adapter.getCurrentUser().catch(() => null),
+      ]);
+
+      const runnerConfig = resolveRunnerConfig(config);
+      let sandboxBackend: string | null = null;
+      let effectiveBottle: string | undefined;
+      try {
+        const resolvedRunner =
+          runnerConfig.backend === "bottles"
+            ? await resolveBottlesRunner({ runnerConfig })
+            : resolveCommandRunner({ runnerConfig });
+        sandboxBackend = resolvedRunner.backend;
+        if (resolvedRunner.backend === "bottles") {
+          effectiveBottle = runnerConfig.bottleName;
+        }
+      } catch {
+        sandboxBackend = null;
+      }
+
+      let repo: RepoHandle | null = null;
+      try {
+        repo = await ensureRepoCloned(project.ship.repoUrl, { fetch: false });
+      } catch {
+        repo = null;
+      }
+
+      const commitSha = repo?.commitSha || project.evidence.commits[0]?.hash || "unknown";
+      const mcpScriptPath = fileURLToPath(new URL("../index.ts", import.meta.url));
+      const ownerReviewerId =
+        coord?.reviewerId ||
+        currentUser?.email ||
+        currentUser?.id ||
+        os.userInfo().username ||
+        "local-reviewer";
+      const ownerDaemonId = coord?.daemonId || `daemon-${os.hostname()}`;
+
+      const result = await runAcpChatTurn({
+        provider: acpConfig.provider,
+        model: acpConfig.model,
+        programSlug: opts.programSlug,
+        project,
+        commitSha,
+        repoPath: repo?.path ?? null,
+        message: opts.message,
+        ownerReviewerId,
+        ownerDaemonId,
+        sandboxBackend,
+        bottleName: effectiveBottle,
+        configPathOverride: this.configPath,
+        forceFresh: Boolean(opts.fresh),
+        remoteHandoffTranscript,
+        acpStore,
+        mcpScriptPath,
+        onAssistantChunk: (text) => {
+          this.onAcpStream?.({
+            kind: "chunk",
+            programSlug: opts.programSlug,
+            projectId: opts.projectId,
+            text,
+          });
+        },
+        onToolUpdate: (text) => {
+          this.onAcpStream?.({
+            kind: "tool",
+            programSlug: opts.programSlug,
+            projectId: opts.projectId,
+            text,
+          });
+        },
+        onAvailableCommands: (commands) => {
+          this.onAcpStream?.({
+            kind: "commands",
+            programSlug: opts.programSlug,
+            projectId: opts.projectId,
+            text: "",
+            commands,
+          });
+        },
+        onStatus: (text) => {
+          this.onAcpStream?.({
+            kind: "status",
+            programSlug: opts.programSlug,
+            projectId: opts.projectId,
+            text,
+          });
+        },
+        confirmUnsandboxed: async () => false,
+      });
+
+      if (coord) {
+        try {
+          const entries = acpStore.getTranscript(result.session.sessionId);
+          if (entries.length > 0) {
+            await coord.client.appendTranscript({
+              sessionId: result.session.sessionId,
+              entries,
+            });
+          }
+          if (result.recommendation) {
+            await coord.client.uploadRecommendation({
+              recommendation: result.recommendation,
+              session: result.session,
+            });
+          }
+        } catch {
+          // Best-effort sync
+        }
+      }
+
+      this.onAcpStream?.({
+        kind: "done",
+        programSlug: opts.programSlug,
+        projectId: opts.projectId,
+        sessionId: result.session.sessionId,
+        text: "Chat turn completed.",
+      });
+      this.updateJob(jobId, {
+        status: "completed",
+        finishedAt: new Date().toISOString(),
+        summary: result.assistantText.slice(0, 140) || "Agent replied.",
+      });
+    } catch (err) {
+      const errorText = err instanceof Error ? err.message : String(err);
+      this.onAcpStream?.({
+        kind: "error",
+        programSlug: opts.programSlug,
+        projectId: opts.projectId,
+        text: errorText,
+      });
+      this.updateJob(jobId, {
+        status: "failed",
+        finishedAt: new Date().toISOString(),
+        error: errorText,
+      });
+    } finally {
       acpStore.close();
     }
   }

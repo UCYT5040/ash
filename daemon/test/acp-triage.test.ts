@@ -1,12 +1,18 @@
 import { describe, expect, test } from "bun:test";
-import type { AriProject, AuditBundle } from "@ash/shared";
+import { defaultRejectMessagesConfig, type AriProject, type AuditBundle } from "@ash/shared";
 import { AcpStdioClient } from "../src/acp/client";
+import {
+  buildDeterministicRejection,
+  getFailedBlockingChecks,
+} from "../src/acp/deterministic";
+import { createSqliteAcpStore } from "../src/acp/store";
 import {
   evaluatePermissionRequest,
   isSandboxedShellCommand,
   pickPermissionOptionId,
 } from "../src/acp/permissions";
 import {
+  buildDeterministicRejectionReviewPrompt,
   buildMissingChecksFollowUpPrompt,
   buildTriagePrompt,
   formatTranscriptHandoff,
@@ -331,5 +337,183 @@ describe("acp/client", () => {
     } finally {
       await client.close();
     }
+  });
+
+  test("parses available_commands_update notifications and persists commands in SQLite", async () => {
+    const fakeAgentScript = `
+      let buf = "";
+      function send(obj) { process.stdout.write(JSON.stringify(obj) + "\\n"); }
+      process.stdin.on("data", (chunk) => {
+        buf += chunk.toString();
+        let idx;
+        while ((idx = buf.indexOf("\\n")) !== -1) {
+          const line = buf.slice(0, idx).trim();
+          buf = buf.slice(idx + 1);
+          if (!line) continue;
+          const msg = JSON.parse(line);
+          if (msg.method === "initialize") {
+            send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+          } else if (msg.method === "session/new") {
+            send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "cmd_ses_1" } });
+            send({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: "cmd_ses_1",
+                update: {
+                  sessionUpdate: "available_commands_update",
+                  availableCommands: [
+                    { name: "/compact", description: "Compact session history" },
+                    { name: "plan", description: "Draft a plan", input: { hint: "goal" } },
+                    { name: "", description: "Ignored invalid entry" },
+                  ],
+                },
+              },
+            });
+          } else if (msg.method === "session/prompt") {
+            send({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: "cmd_ses_1",
+                update: {
+                  sessionUpdate: "available_commands_update",
+                  availableCommands: [],
+                },
+              },
+            });
+            send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+          }
+        }
+      });
+    `;
+
+    const updates: Array<Array<{ name: string; description: string; input?: { hint?: string } }>> =
+      [];
+    const client = new AcpStdioClient([process.execPath, "-e", fakeAgentScript], {
+      callbacks: {
+        onAvailableCommands(cmds) {
+          updates.push(cmds);
+        },
+      },
+    });
+
+    const store = createSqliteAcpStore(":memory:");
+    try {
+      await client.initialize();
+      const session = await client.newSession(process.cwd(), []);
+      await Bun.sleep(50);
+
+      expect(updates.length).toBeGreaterThanOrEqual(1);
+      expect(updates[0]).toEqual([
+        { name: "compact", description: "Compact session history" },
+        { name: "plan", description: "Draft a plan", input: { hint: "goal" } },
+      ]);
+
+      store.saveAvailableCommands("demo-prog", "sub_1", updates[0]!);
+      expect(store.getAvailableCommands("demo-prog", "sub_1")).toEqual(updates[0]!);
+      expect(store.getAvailableCommands("demo-prog", "missing")).toEqual([]);
+
+      await client.prompt(session.sessionId, "/compact");
+      expect(updates.at(-1)).toEqual([]);
+
+      store.saveAvailableCommands("demo-prog", "sub_1", []);
+      expect(store.getAvailableCommands("demo-prog", "sub_1")).toEqual([]);
+    } finally {
+      store.close();
+      await client.close();
+    }
+  });
+});
+
+describe("acp/deterministic", () => {
+  test("selects only failed blocker checks and builds a deterministic rejection recommendation", () => {
+    const audit: AuditBundle = {
+      projectId: "sub_1",
+      programSlug: "prog_1",
+      commitSha: "abc1234",
+      auditedAt: "2026-12-24T00:00:00.000Z",
+      auditedBy: "ash",
+      sandboxMode: "container",
+      checks: [
+        {
+          checkId: "readme-exists",
+          title: "README present",
+          status: "fail",
+          severity: "blocker",
+          tier: "static",
+          summary: "No README found.",
+          durationMs: 5,
+        },
+        {
+          checkId: "readme-length",
+          title: "README length",
+          status: "fail",
+          severity: "warning",
+          tier: "static",
+          summary: "Short README.",
+          durationMs: 5,
+        },
+        {
+          checkId: "demo-host",
+          title: "Demo host accepted",
+          status: "warn",
+          severity: "blocker",
+          tier: "static",
+          summary: "Warning only.",
+          durationMs: 5,
+        },
+        {
+          checkId: "screenshot-shows-program",
+          title: "Screenshot shows program working",
+          status: "error",
+          severity: "blocker",
+          tier: "static",
+          summary: "Decisions API error.",
+          durationMs: 5,
+        },
+        {
+          checkId: "repo-fork",
+          title: "Repository is not a fork",
+          status: "fail",
+          severity: "info",
+          tier: "static",
+          summary: "Fork.",
+          durationMs: 5,
+        },
+      ],
+      demoRecipe: null,
+      artifacts: [],
+    };
+
+    const failedBlocking = getFailedBlockingChecks(audit);
+    expect(failedBlocking.map((c) => c.checkId)).toEqual(["readme-exists"]);
+
+    const rec = buildDeterministicRejection({
+      programSlug: "prog_1",
+      projectId: "sub_1",
+      commitSha: "abc1234",
+      failedBlockingChecks: failedBlocking,
+      rejectMessages: defaultRejectMessagesConfig(),
+    });
+    expect(rec.source).toBe("deterministic");
+    expect(rec.decision).toBe("rejected");
+    expect(rec.sessionId).toBe("deterministic");
+    expect(rec.draftNote).toBe("Hi,\n- Please add a README!\nFix and reship!");
+    expect(rec.flagDispositions).toEqual([
+      { checkId: "readme-exists", action: "uphold", reason: "No README found." },
+    ]);
+
+    const reviewPrompt = buildDeterministicRejectionReviewPrompt({
+      programSlug: "prog_1",
+      project: makeFakeProject(),
+      audit,
+      failedBlockingChecks: failedBlocking,
+      deterministicRejection: rec,
+      runnerBackend: "podman",
+    });
+    expect(reviewPrompt).toContain("README present (readme-exists): No README found.");
+    expect(reviewPrompt).toContain(rec.draftNote);
+    expect(reviewPrompt).toContain("do not do anything");
   });
 });
