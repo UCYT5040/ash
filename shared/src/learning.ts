@@ -139,3 +139,94 @@ export const LearningTrainRequestSchema = z
     "Enable at least one source (Ari or Horizons) to sample reviews.",
   );
 export type LearningTrainRequest = z.infer<typeof LearningTrainRequestSchema>;
+
+// --- Grouped Edit Logs, Activity Logs & Global Static-Check Gap Reports -----
+
+export const ReviewDraftSnapshotSchema = z.object({
+  decision: z.enum(["approved", "changes", "rejected"]),
+  note: z.string(),
+  audit: z.string(),
+  technicalFeatures: z.string(),
+  deflateSeconds: z.number().nonnegative().nullable(),
+  deflationReason: z.string(),
+});
+export type ReviewDraftSnapshot = z.infer<typeof ReviewDraftSnapshotSchema>;
+
+export const editBaselineSourceSchema = z.enum(["acp", "deterministic", "human"]);
+export type EditBaselineSource = z.infer<typeof editBaselineSourceSchema>;
+
+export const ReviewEditLogSchema = z.object({
+  editId: z.string().min(1),
+  programSlug: z.string().min(1),
+  projectId: z.string().min(1),
+  projectTitle: z.string().nullable().optional(),
+  recommendationId: z.string().min(1),
+  reviewerId: z.string().min(1),
+  baselineSource: editBaselineSourceSchema,
+  before: ReviewDraftSnapshotSchema,
+  after: ReviewDraftSnapshotSchema,
+  changedFields: z.array(z.string()),
+  editCount: z.number().int().positive(),
+  firstEditedAt: z.string().datetime(),
+  lastEditedAt: z.string().datetime(),
+  analyzedAt: z.string().datetime().nullable().optional(),
+});
+export type ReviewEditLog = z.infer<typeof ReviewEditLogSchema>;
+
+export const ActivityLogSchema = z.object({
+  logId: z.string().min(1),
+  reviewerId: z.string().min(1),
+  action: z.string().min(1),
+  targetType: z.string().min(1),
+  targetId: z.string().min(1),
+  programSlug: z.string().nullable().optional(),
+  projectId: z.string().nullable().optional(),
+  details: z.record(z.unknown()).optional(),
+  createdAt: z.string().datetime(),
+});
+export type ActivityLog = z.infer<typeof ActivityLogSchema>;
+
+export const globalCheckReportStatusSchema = z.enum(["open", "resolved", "dismissed"]);
+export type GlobalCheckReportStatus = z.infer<typeof globalCheckReportStatusSchema>;
+
+export const globalCheckReportCategorySchema = z.enum([
+  "missing_check",
+  "false_positive",
+  "false_negative",
+  "check_improvement",
+]);
+export type GlobalCheckReportCategory = z.infer<typeof globalCheckReportCategorySchema>;
+
+export const globalCheckReportTriggerSchema = z.enum(["acp_observation", "human_feedback"]);
+export type GlobalCheckReportTrigger = z.infer<typeof globalCheckReportTriggerSchema>;
+
+export const GlobalCheckReportCreateSchema = z.object({
+  programSlug: z.string().min(1),
+  projectId: z.string().min(1),
+  sessionId: z.string().min(1).optional(),
+  title: z.string().min(3).max(160),
+  category: globalCheckReportCategorySchema,
+  trigger: globalCheckReportTriggerSchema,
+  suggestedCheckId: z.string().min(1).max(80).optional(),
+  description: z.string().min(10).max(2000),
+  evidence: z.string().max(1000).optional(),
+});
+export type GlobalCheckReportCreate = z.infer<typeof GlobalCheckReportCreateSchema>;
+
+export const GlobalCheckReportSchema = GlobalCheckReportCreateSchema.extend({
+  reportId: z.string().min(1),
+  reportedByReviewerId: z.string().min(1),
+  status: globalCheckReportStatusSchema,
+  resolutionNote: z.string().nullable().optional(),
+  resolvedByReviewerId: z.string().nullable().optional(),
+  resolvedAt: z.string().datetime().nullable().optional(),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+});
+export type GlobalCheckReport = z.infer<typeof GlobalCheckReportSchema>;
+
+export const AnalyzeEditsRequestSchema = z.object({
+  limit: z.number().int().min(1).max(50).default(20),
+  includeAnalyzed: z.boolean().default(false),
+});
+export type AnalyzeEditsRequest = z.infer<typeof AnalyzeEditsRequestSchema>;

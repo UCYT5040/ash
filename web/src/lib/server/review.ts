@@ -1,10 +1,11 @@
-import type { HumanReview, RecommendationDecision } from '@ash/shared';
+import type { EditBaselineSource, HumanReview, RecommendationDecision, ReviewDraftSnapshot } from '@ash/shared';
 import { and, eq } from 'drizzle-orm';
 import {
 	createEmptyFeedbackState,
 	ReviewFeedbackStateSchema,
 	type ReviewFeedbackState
 } from '../feedback';
+import { logActivity, recordGroupedReviewEdit } from './activity';
 import { CoordinatorService } from './coordinator';
 import type { CoordinatorDb } from './db';
 import { daemons, programNames, reviewFeedback, user } from './db/schema';
@@ -86,12 +87,32 @@ export function saveReviewFeedback(
 		})
 		.run();
 
+	logActivity(
+		db,
+		{
+			reviewerId: input.reviewerId,
+			action: 'feedback.saved',
+			targetType: 'review_feedback',
+			targetId: `${input.programSlug}/${input.projectId}`,
+			programSlug: input.programSlug,
+			projectId: input.projectId,
+			details: {
+				staticCount: Object.keys(validated.staticChecks).length,
+				acpCount: Object.keys(validated.acpChecks).length,
+				hasDemoFeedback: Boolean(validated.demo.comment?.trim() || validated.demo.outcome),
+				hasOverallComment: Boolean(validated.overallComment.trim())
+			}
+		},
+		now
+	);
+
 	return validated;
 }
 
 export function clearReviewFeedback(
 	db: CoordinatorDb,
-	input: { programSlug: string; projectId: string; reviewerId: string }
+	input: { programSlug: string; projectId: string; reviewerId: string },
+	now: Date = new Date()
 ): void {
 	db.delete(reviewFeedback)
 		.where(
@@ -102,6 +123,19 @@ export function clearReviewFeedback(
 			)
 		)
 		.run();
+
+	logActivity(
+		db,
+		{
+			reviewerId: input.reviewerId,
+			action: 'feedback.cleared',
+			targetType: 'review_feedback',
+			targetId: `${input.programSlug}/${input.projectId}`,
+			programSlug: input.programSlug,
+			projectId: input.projectId
+		},
+		now
+	);
 }
 
 export function loadReviewLayoutData(
@@ -203,10 +237,53 @@ export function saveHumanReviewDraft(
 	const coordinator = new CoordinatorService(db);
 	const snapshot = coordinator.getProjectSnapshot(input.programSlug, input.projectId);
 	const latestRec = snapshot.latestRecommendation;
+	const priorHuman = snapshot.latestHumanReview;
 	const recommendationId =
 		input.recommendationId?.trim() ||
 		latestRec?.recommendationId ||
 		`manual-${input.projectId}`;
+
+	const baselineSource: EditBaselineSource = priorHuman
+		? 'human'
+		: latestRec?.source === 'deterministic'
+			? 'deterministic'
+			: 'acp';
+
+	const beforeSnapshot: ReviewDraftSnapshot = priorHuman
+		? {
+				decision: priorHuman.finalDecision ?? latestRec?.decision ?? 'approved',
+				note: priorHuman.editedDraft?.note ?? '',
+				audit: priorHuman.editedDraft?.audit ?? '',
+				technicalFeatures: priorHuman.editedDraft?.technicalFeatures ?? '',
+				deflateSeconds: priorHuman.editedDraft?.deflateSeconds ?? null,
+				deflationReason: priorHuman.editedDraft?.deflationReason ?? ''
+			}
+		: latestRec
+			? {
+					decision: latestRec.decision,
+					note: latestRec.draftNote,
+					audit: latestRec.internalNote ?? '',
+					technicalFeatures: latestRec.technicalFeatures ?? '',
+					deflateSeconds: latestRec.deflateSeconds ?? null,
+					deflationReason: latestRec.deflationReason ?? ''
+				}
+			: {
+					decision: input.decision,
+					note: '',
+					audit: '',
+					technicalFeatures: '',
+					deflateSeconds: null,
+					deflationReason: ''
+				};
+
+	const afterSnapshot: ReviewDraftSnapshot = {
+		decision: input.decision,
+		note: input.note,
+		audit: input.audit ?? '',
+		technicalFeatures: input.technicalFeatures ?? '',
+		deflateSeconds: input.deflateSeconds ?? null,
+		deflationReason: input.deflationReason ?? ''
+	};
 
 	let status: HumanReview['status'] = 'edited';
 	if (latestRec) {
@@ -244,5 +321,21 @@ export function saveHumanReviewDraft(
 		}
 	};
 
-	return coordinator.upsertHumanReview(review);
+	const saved = coordinator.upsertHumanReview(review);
+
+	recordGroupedReviewEdit(
+		db,
+		{
+			programSlug: input.programSlug,
+			projectId: input.projectId,
+			recommendationId,
+			reviewerId: input.reviewerId,
+			baselineSource,
+			before: beforeSnapshot,
+			after: afterSnapshot
+		},
+		now
+	);
+
+	return saved;
 }

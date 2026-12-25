@@ -1,8 +1,18 @@
-import { DEFAULT_REVIEW_GUIDE_MARKDOWN, ReviewerStyleProfileSchema } from '@ash/shared';
+import {
+	DEFAULT_REVIEW_GUIDE_MARKDOWN,
+	globalCheckReportStatusSchema,
+	ReviewerStyleProfileSchema
+} from '@ash/shared';
 import { fail } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
+import {
+	getReviewerEditStats,
+	listGlobalCheckReports,
+	listReviewerEditLogs,
+	updateGlobalCheckReportStatus
+} from '#lib/server/activity';
 import { getDb } from '#lib/server/db';
-import { daemons, programNames } from '#lib/server/db/schema';
+import { daemons, programNames, user as userTable } from '#lib/server/db/schema';
 import { requireAuthenticatedReviewer } from '#lib/server/guard';
 import {
 	clearReviewerStyleProfile,
@@ -27,13 +37,31 @@ export const load: PageServerLoad = async ({ locals, request }) => {
 		.map((n) => ({ id: n.programId, name: n.name }))
 		.sort((a, b) => a.name.localeCompare(b.name));
 
+	const recentEdits = listReviewerEditLogs(db, reviewerId, { limit: 40 });
+	const editStats = getReviewerEditStats(db, reviewerId);
+	const globalReports = listGlobalCheckReports(db, { status: 'all', limit: 200 });
+
+	const users = db
+		.select({ id: userTable.id, name: userTable.name, slackId: userTable.slackId })
+		.from(userTable)
+		.all();
+	const reviewerNames: Record<string, string> = {};
+	for (const u of users) {
+		reviewerNames[u.id] = u.name;
+		if (u.slackId) reviewerNames[u.slackId] = u.name;
+	}
+
 	return {
 		styleProfile,
 		reviewGuides,
 		defaultGuide: DEFAULT_REVIEW_GUIDE_MARKDOWN,
 		knownPrograms,
 		daemonLinks,
-		hasRegisteredDaemons: allDaemons.length > 0
+		hasRegisteredDaemons: allDaemons.length > 0,
+		recentEdits,
+		editStats,
+		globalReports,
+		reviewerNames
 	};
 };
 
@@ -103,11 +131,37 @@ export const actions: Actions = {
 	},
 
 	resetReviewGuide: async ({ locals, request }) => {
-		await requireAuthenticatedReviewer(locals, request);
+		const { reviewerId } = await requireAuthenticatedReviewer(locals, request);
 		const formData = await request.formData();
 		const programSlug = String(formData.get('programSlug') ?? '*').trim() || '*';
 		const db = await getDb();
-		resetProgramReviewGuide(db, programSlug);
+		resetProgramReviewGuide(db, programSlug, reviewerId);
 		return { ok: true };
+	},
+
+	updateGlobalReport: async ({ locals, request }) => {
+		const { reviewerId } = await requireAuthenticatedReviewer(locals, request);
+		const formData = await request.formData();
+		const reportId = String(formData.get('reportId') ?? '').trim();
+		const rawStatus = String(formData.get('status') ?? '').trim();
+		const resolutionNote = String(formData.get('resolutionNote') ?? '').trim();
+
+		if (!reportId) return fail(400, { error: 'Missing report ID.' });
+		const parsedStatus = globalCheckReportStatusSchema.safeParse(rawStatus);
+		if (!parsedStatus.success) {
+			return fail(400, { error: 'Invalid status.' });
+		}
+
+		const db = await getDb();
+		const updated = updateGlobalCheckReportStatus(db, {
+			reportId,
+			actorReviewerId: reviewerId,
+			status: parsedStatus.data,
+			resolutionNote: resolutionNote || undefined
+		});
+		if (!updated) {
+			return fail(404, { error: 'Report not found.' });
+		}
+		return { ok: true, report: updated };
 	}
 };

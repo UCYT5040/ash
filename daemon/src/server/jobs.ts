@@ -5,6 +5,7 @@ import {
   resolveRejectMessagesConfig,
   type AcpAvailableCommand,
   type AcpSession,
+  type AnalyzeEditsRequest,
   type LearningTrainRequest,
   type TranscriptEntry,
 } from "@ash/shared";
@@ -46,7 +47,7 @@ import { LeaseConflictError } from "../coordinator/client";
 import { createDecisionClient } from "../decisions/client";
 import type { DecisionClient } from "../decisions/types";
 import { HorizonsAdapter } from "../horizons/adapter";
-import { analyzeReviewerStyle } from "../learning/analyzer";
+import { analyzeReviewerEdits, analyzeReviewerStyle } from "../learning/analyzer";
 import {
   sampleAriPastReviews,
   sampleHorizonsPastReviews,
@@ -1214,6 +1215,117 @@ export class DaemonJobManager {
         kind: "error",
         programSlug: "__learning__",
         projectId: "style-profile",
+        text: errorText,
+      });
+      this.updateJob(jobId, {
+        status: "failed",
+        finishedAt: new Date().toISOString(),
+        error: errorText,
+      });
+    }
+  }
+
+  startAnalyzeEditsJob(opts: AnalyzeEditsRequest): DaemonJob {
+    const key = this.jobKey("__learning__", "edit-analysis");
+    const activeId = this.inFlightKeys.get(key);
+    if (activeId) {
+      const active = this.jobs.get(activeId);
+      if (active) return { ...active };
+    }
+
+    const job = this.recordJob({
+      id: randomUUID(),
+      kind: "learn",
+      source: "manual",
+      programSlug: "__learning__",
+      projectId: "edit-analysis",
+      status: "running",
+      startedAt: new Date().toISOString(),
+      finishedAt: null,
+      error: null,
+      summary: "Loading recent edits…",
+    });
+    this.inFlightKeys.set(key, job.id);
+
+    void this.runAnalyzeEditsJobInternal(job.id, opts).finally(() => {
+      if (this.inFlightKeys.get(key) === job.id) {
+        this.inFlightKeys.delete(key);
+      }
+    });
+
+    return job;
+  }
+
+  private async runAnalyzeEditsJobInternal(
+    jobId: string,
+    opts: AnalyzeEditsRequest,
+  ): Promise<void> {
+    const emitProgress = (msg: string) => {
+      this.updateJob(jobId, { summary: msg });
+      this.onAcpStream?.({
+        kind: "status",
+        programSlug: "__learning__",
+        projectId: "edit-analysis",
+        text: msg,
+      });
+    };
+
+    try {
+      const config = await readConfig(this.configPath);
+      const acpConfig = resolveAcpConfig(config);
+      if (!acpConfig) {
+        throw new Error("ACP provider and model are not configured.");
+      }
+
+      const coord = this.bridge.getClient();
+      if (!coord) {
+        throw new Error("Daemon must be connected to the coordinator to load recent edits.");
+      }
+
+      const [edits, currentProfile] = await Promise.all([
+        coord.client.getRecentEdits({
+          limit: opts.limit,
+          onlyUnanalyzed: !opts.includeAnalyzed,
+        }),
+        coord.client.getStyleProfile(),
+      ]);
+
+      if (edits.length === 0) {
+        throw new Error("No edits match the selected filter.");
+      }
+
+      const { profile, changeSummary } = await analyzeReviewerEdits({
+        provider: acpConfig.provider,
+        model: acpConfig.model,
+        currentProfile,
+        edits,
+        onStatus: emitProgress,
+      });
+
+      emitProgress("Saving refined style profile…");
+      await coord.client.saveStyleProfile(profile);
+      await coord.client.markEditsAnalyzed(
+        edits.map((e) => e.editId),
+        changeSummary,
+      );
+
+      this.onAcpStream?.({
+        kind: "done",
+        programSlug: "__learning__",
+        projectId: "edit-analysis",
+        text: changeSummary,
+      });
+      this.updateJob(jobId, {
+        status: "completed",
+        finishedAt: new Date().toISOString(),
+        summary: `Refined style from ${edits.length} edit(s): ${changeSummary}`,
+      });
+    } catch (err) {
+      const errorText = err instanceof Error ? err.message : String(err);
+      this.onAcpStream?.({
+        kind: "error",
+        programSlug: "__learning__",
+        projectId: "edit-analysis",
         text: errorText,
       });
       this.updateJob(jobId, {

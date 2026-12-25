@@ -1,4 +1,4 @@
-import { LearningTrainRequestSchema } from "@ash/shared";
+import { AnalyzeEditsRequestSchema, LearningTrainRequestSchema } from "@ash/shared";
 import { z } from "zod";
 import { createSqliteAcpStore } from "../acp/store";
 import { probeAcpAvailableCommands } from "../acp/triage";
@@ -802,6 +802,13 @@ export async function createDaemonServer(
           const bodyRes = await parseJson(request, LearningTrainRequestSchema);
           if (!bodyRes.ok) return withCors(bodyRes.response, cors);
           const job = jobs.startLearningJob(bodyRes.data);
+          return json({ ok: true, job }, 202);
+        }
+
+        if (request.method === "POST" && pathname === "/api/learning/analyze-edits") {
+          const bodyRes = await parseJson(request, AnalyzeEditsRequestSchema);
+          if (!bodyRes.ok) return withCors(bodyRes.response, cors);
+          const job = jobs.startAnalyzeEditsJob(bodyRes.data);
           return json({ ok: true, job }, 202);
         }
 

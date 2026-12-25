@@ -22,12 +22,14 @@
 		daemonLinks: UserDaemonLink[];
 		hasRegisteredDaemons: boolean;
 		knownPrograms: Array<{ id: string; name: string }>;
+		onRunningChange?: (running: boolean) => void;
 	}
 
-	let { daemonLinks, hasRegisteredDaemons, knownPrograms }: Props = $props();
+	let { daemonLinks, hasRegisteredDaemons, knownPrograms, onRunningChange }: Props = $props();
 
 	let daemon = $state<{ daemonId: string; daemonUrl: string; daemonToken: string } | null>(null);
 	let connecting = $state(true);
+	let loadingPrograms = $state(false);
 	let unsubscribeSse: (() => void) | null = null;
 
 	let ariConfigured = $state(false);
@@ -90,6 +92,7 @@
 		if (!found) return;
 
 		if (ariConfigured) {
+			loadingPrograms = true;
 			try {
 				const res = await getAriPrograms(found.daemonUrl, found.daemonToken);
 				ariPrograms = res.programs.map((p) => ({ id: p.id, name: p.name }));
@@ -98,6 +101,8 @@
 				}
 			} catch {
 				ariPrograms = [...knownPrograms];
+			} finally {
+				loadingPrograms = false;
 			}
 		} else {
 			ariPrograms = [...knownPrograms];
@@ -233,6 +238,9 @@
 	}
 
 	const running = $derived(starting || Boolean(activeJob));
+	$effect(() => {
+		onRunningChange?.(running);
+	});
 	const canStart = $derived(
 		Boolean(daemon) &&
 			Boolean(acpConfigured) &&
@@ -243,10 +251,10 @@
 </script>
 
 <div class="space-y-4">
-	{#if !daemon}
+	{#if !connecting && !daemon}
 		<LocalDaemonBanner
 			connectedDaemon={null}
-			{connecting}
+			connecting={false}
 			{hasRegisteredDaemons}
 			hasSavedLinks={daemonLinks.length > 0}
 			connectAction="?/connectDaemon"
@@ -261,164 +269,232 @@
 			title="Ari Past Reviews"
 			description="Sample justifications, technical features, maker notes, and reject messages from Ari."
 		>
-			<div class="space-y-4 text-sm">
-				<label class="flex cursor-pointer items-center justify-between gap-2">
-					<span class="font-medium">Include Ari reviews</span>
-					<input type="checkbox" class="checkbox" bind:checked={ariEnabled} />
-				</label>
-
-				{#if !ariConfigured && daemon}
-					<p class="text-warning-500 text-xs">
-						Ari session cookie is not configured on your daemon yet.
-					</p>
-				{/if}
-
-				<div class="space-y-2">
-					<div class="text-surface-500 text-xs font-medium">Programs to sample</div>
-					{#if ariPrograms.length === 0}
-						<p class="text-surface-500 text-xs">Connect a daemon with Ari configured to load programs.</p>
-					{:else}
+			{#if connecting}
+				<div class="space-y-4">
+					<div class="flex items-center justify-between gap-2">
+						<div class="placeholder h-4 w-36 animate-pulse"></div>
+						<div class="placeholder h-5 w-5 animate-pulse rounded"></div>
+					</div>
+					<div class="space-y-2">
+						<div class="placeholder h-3 w-32 animate-pulse"></div>
 						<div class="flex flex-wrap gap-1.5">
-							{#each ariPrograms as prog (prog.id)}
-								{@const active = selectedAriPrograms.includes(prog.id)}
-								<button
-									type="button"
-									class="badge text-xs transition-colors {active
-										? 'preset-filled-primary-500'
-										: 'preset-tonal-surface'}"
-									onclick={() => toggleProgram(prog.id)}
-								>
-									{prog.name}
-								</button>
-							{/each}
+							<div class="placeholder h-6 w-20 animate-pulse rounded-full"></div>
+							<div class="placeholder h-6 w-28 animate-pulse rounded-full"></div>
+							<div class="placeholder h-6 w-24 animate-pulse rounded-full"></div>
 						</div>
-					{/if}
+					</div>
+					<div class="grid gap-3 sm:grid-cols-2">
+						<div class="space-y-1.5">
+							<div class="placeholder h-3 w-24 animate-pulse"></div>
+							<div class="placeholder h-10 w-full animate-pulse rounded-md"></div>
+						</div>
+						<div class="flex items-center gap-2 pt-5">
+							<div class="placeholder h-5 w-5 animate-pulse rounded"></div>
+							<div class="placeholder h-3.5 w-24 animate-pulse"></div>
+						</div>
+					</div>
 				</div>
+			{:else}
+				<div class="space-y-4 text-sm">
+					<label class="flex cursor-pointer items-center justify-between gap-2">
+						<span class="font-medium">Include Ari reviews</span>
+						<input type="checkbox" class="checkbox" bind:checked={ariEnabled} />
+					</label>
 
-				<div class="grid gap-3 sm:grid-cols-2">
-					<label class="label space-y-1">
-						<span class="label-text text-xs">Sample count</span>
-						<input
-							type="number"
-							min="5"
-							max="100"
-							class="input text-sm"
-							bind:value={ariLimit}
-						/>
-					</label>
-					<label class="flex cursor-pointer items-center gap-2 pt-5 text-xs">
-						<input type="checkbox" class="checkbox" bind:checked={ariMineOnly} />
-						<span>Only my reviews</span>
-					</label>
+					{#if !ariConfigured && daemon}
+						<p class="text-warning-500 text-xs">
+							Ari session cookie is not configured on your daemon yet.
+						</p>
+					{/if}
+
+					<div class="space-y-2">
+						<div class="text-surface-500 text-xs font-medium">Programs to sample</div>
+						{#if loadingPrograms}
+							<div class="flex flex-wrap gap-1.5">
+								<div class="placeholder h-6 w-20 animate-pulse rounded-full"></div>
+								<div class="placeholder h-6 w-28 animate-pulse rounded-full"></div>
+								<div class="placeholder h-6 w-24 animate-pulse rounded-full"></div>
+							</div>
+						{:else if ariPrograms.length === 0}
+							<p class="text-surface-500 text-xs">Connect a daemon with Ari configured to load programs.</p>
+						{:else}
+							<div class="flex flex-wrap gap-1.5">
+								{#each ariPrograms as prog (prog.id)}
+									{@const active = selectedAriPrograms.includes(prog.id)}
+									<button
+										type="button"
+										class="badge text-xs transition-colors {active
+											? 'preset-filled-primary-500'
+											: 'preset-tonal-surface'}"
+										onclick={() => toggleProgram(prog.id)}
+									>
+										{prog.name}
+									</button>
+								{/each}
+							</div>
+						{/if}
+					</div>
+
+					<div class="grid gap-3 sm:grid-cols-2">
+						<label class="label space-y-1">
+							<span class="label-text text-xs">Sample count</span>
+							<input
+								type="number"
+								min="5"
+								max="100"
+								class="input text-sm"
+								bind:value={ariLimit}
+							/>
+						</label>
+						<label class="flex cursor-pointer items-center gap-2 pt-5 text-xs">
+							<input type="checkbox" class="checkbox" bind:checked={ariMineOnly} />
+							<span>Only my reviews</span>
+						</label>
+					</div>
 				</div>
-			</div>
+			{/if}
 		</StageCard>
 
 		<StageCard
 			title="Horizons Past Reviews"
 			description="Sample reviewer analyses and maker notes from Horizons. Technical features are skipped (Ari only)."
 		>
-			<div class="space-y-4 text-sm">
-				<label class="flex cursor-pointer items-center justify-between gap-2">
-					<span class="font-medium">Include Horizons reviews</span>
-					<input type="checkbox" class="checkbox" bind:checked={horizonsEnabled} />
-				</label>
-
-				<label class="label space-y-1">
-					<span class="label-text text-xs">Horizons URL</span>
-					<input
-						type="url"
-						class="input text-sm"
-						placeholder={DEFAULT_HORIZONS_BASE_URL}
-						bind:value={horizonsBaseUrl}
-					/>
-				</label>
-
-				<div class="space-y-1.5">
-					<div class="flex items-center justify-between gap-2 text-xs">
-						<span class="text-surface-500 font-medium">Session cookie (sessionId)</span>
-						{#if horizonsConfigured}
-							<span class="text-success-500 inline-flex items-center gap-1 font-medium">
-								<CheckCircle2 class="h-3.5 w-3.5" />
-								<span>Saved</span>
-							</span>
-						{/if}
+			{#if connecting}
+				<div class="space-y-4">
+					<div class="flex items-center justify-between gap-2">
+						<div class="placeholder h-4 w-44 animate-pulse"></div>
+						<div class="placeholder h-5 w-5 animate-pulse rounded"></div>
 					</div>
-					<div class="flex gap-2">
+					<div class="space-y-1.5">
+						<div class="placeholder h-3 w-24 animate-pulse"></div>
+						<div class="placeholder h-10 w-full animate-pulse rounded-md"></div>
+					</div>
+					<div class="space-y-1.5">
+						<div class="placeholder h-3 w-40 animate-pulse"></div>
+						<div class="flex gap-2">
+							<div class="placeholder h-9 flex-1 animate-pulse rounded-md"></div>
+							<div class="placeholder h-9 w-24 shrink-0 animate-pulse rounded-md"></div>
+						</div>
+					</div>
+					<div class="grid gap-3 sm:grid-cols-2">
+						<div class="space-y-1.5">
+							<div class="placeholder h-3 w-24 animate-pulse"></div>
+							<div class="placeholder h-10 w-full animate-pulse rounded-md"></div>
+						</div>
+						<div class="flex items-center gap-2 pt-5">
+							<div class="placeholder h-5 w-5 animate-pulse rounded"></div>
+							<div class="placeholder h-3.5 w-24 animate-pulse"></div>
+						</div>
+					</div>
+				</div>
+			{:else}
+				<div class="space-y-4 text-sm">
+					<label class="flex cursor-pointer items-center justify-between gap-2">
+						<span class="font-medium">Include Horizons reviews</span>
+						<input type="checkbox" class="checkbox" bind:checked={horizonsEnabled} />
+					</label>
+
+					<label class="label space-y-1">
+						<span class="label-text text-xs">Horizons URL</span>
 						<input
-							type="password"
-							class="input flex-1 text-xs"
-							placeholder={horizonsConfigured
-								? 'Enter a new sessionId cookie to replace…'
-								: 'sessionId=… or raw cookie value'}
-							bind:value={horizonsCookieInput}
+							type="url"
+							class="input text-sm"
+							placeholder={DEFAULT_HORIZONS_BASE_URL}
+							bind:value={horizonsBaseUrl}
 						/>
-						<button
-							type="button"
-							class="btn btn-sm preset-tonal-primary shrink-0"
-							disabled={!daemon || savingHorizons || !horizonsCookieInput.trim()}
-							onclick={() => void handleSaveHorizonsCookie()}
-						>
-							{savingHorizons ? 'Saving…' : 'Verify & save'}
-						</button>
-						{#if horizonsConfigured}
+					</label>
+
+					<div class="space-y-1.5">
+						<div class="flex items-center justify-between gap-2 text-xs">
+							<span class="text-surface-500 font-medium">Session cookie (sessionId)</span>
+							{#if horizonsConfigured}
+								<span class="text-success-500 inline-flex items-center gap-1 font-medium">
+									<CheckCircle2 class="h-3.5 w-3.5" />
+									<span>Saved</span>
+								</span>
+							{/if}
+						</div>
+						<div class="flex gap-2">
+							<input
+								type="password"
+								class="input flex-1 text-xs"
+								placeholder={horizonsConfigured
+									? 'Enter a new sessionId cookie to replace…'
+									: 'sessionId=… or raw cookie value'}
+								bind:value={horizonsCookieInput}
+							/>
 							<button
 								type="button"
-								class="btn btn-sm preset-tonal-surface shrink-0"
-								disabled={!daemon || savingHorizons}
-								onclick={() => void handleClearHorizonsCookie()}
-								title="Clear saved Horizons cookie"
+								class="btn btn-sm preset-tonal-primary shrink-0"
+								disabled={!daemon || savingHorizons || !horizonsCookieInput.trim()}
+								onclick={() => void handleSaveHorizonsCookie()}
 							>
-								<Trash2 class="h-3.5 w-3.5" />
+								{savingHorizons ? 'Saving…' : 'Verify & save'}
 							</button>
-						{/if}
+							{#if horizonsConfigured}
+								<button
+									type="button"
+									class="btn btn-sm preset-tonal-surface shrink-0"
+									disabled={!daemon || savingHorizons}
+									onclick={() => void handleClearHorizonsCookie()}
+									title="Clear saved Horizons cookie"
+								>
+									<Trash2 class="h-3.5 w-3.5" />
+								</button>
+							{/if}
+						</div>
+					</div>
+
+					<div class="grid gap-3 sm:grid-cols-2">
+						<label class="label space-y-1">
+							<span class="label-text text-xs">Sample count</span>
+							<input
+								type="number"
+								min="5"
+								max="100"
+								class="input text-sm"
+								bind:value={horizonsLimit}
+							/>
+						</label>
+						<label class="flex cursor-pointer items-center gap-2 pt-5 text-xs">
+							<input type="checkbox" class="checkbox" bind:checked={horizonsMineOnly} />
+							<span>Only my reviews</span>
+						</label>
 					</div>
 				</div>
-
-				<div class="grid gap-3 sm:grid-cols-2">
-					<label class="label space-y-1">
-						<span class="label-text text-xs">Sample count</span>
-						<input
-							type="number"
-							min="5"
-							max="100"
-							class="input text-sm"
-							bind:value={horizonsLimit}
-						/>
-					</label>
-					<label class="flex cursor-pointer items-center gap-2 pt-5 text-xs">
-						<input type="checkbox" class="checkbox" bind:checked={horizonsMineOnly} />
-						<span>Only my reviews</span>
-					</label>
-				</div>
-			</div>
+			{/if}
 		</StageCard>
 	</div>
 
 	<div class="flex flex-wrap items-center justify-between gap-3">
-		<div class="text-surface-500 text-xs">
-			{#if statusText}
-				{statusText}
-			{:else if daemon && !acpConfigured}
-				Configure an ACP provider & model on your daemon to analyze sampled reviews.
-			{:else if acpConfigured}
-				Uses {acpConfigured.provider} / {acpConfigured.model} to distill your writing style.
-			{/if}
-		</div>
+		{#if connecting}
+			<div class="placeholder h-4 w-56 animate-pulse"></div>
+			<div class="placeholder h-10 w-48 animate-pulse rounded-md"></div>
+		{:else}
+			<div class="text-surface-500 text-xs">
+				{#if statusText}
+					{statusText}
+				{:else if daemon && !acpConfigured}
+					Configure an ACP provider & model on your daemon to analyze sampled reviews.
+				{:else if acpConfigured}
+					Uses {acpConfigured.provider} / {acpConfigured.model} to distill your writing style.
+				{/if}
+			</div>
 
-		<button
-			type="button"
-			class="btn preset-filled-primary-500"
-			disabled={!canStart}
-			onclick={() => void handleTrain()}
-		>
-			{#if running}
-				<LoaderCircle class="h-4 w-4 animate-spin" />
-				<span>Analyzing…</span>
-			{:else}
-				<Sparkles class="h-4 w-4" />
-				<span>Sample & Analyze Style</span>
-			{/if}
-		</button>
+			<button
+				type="button"
+				class="btn preset-filled-primary-500"
+				disabled={!canStart}
+				onclick={() => void handleTrain()}
+			>
+				{#if running}
+					<LoaderCircle class="h-4 w-4 animate-spin" />
+					<span>Analyzing…</span>
+				{:else}
+					<Sparkles class="h-4 w-4" />
+					<span>Sample & Analyze Style</span>
+				{/if}
+			</button>
+		{/if}
 	</div>
 </div>

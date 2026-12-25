@@ -96,6 +96,9 @@ export function registerMcpCommand(
       const auditStore = ctx.openAuditStore();
       const acpStore = ctx.openAcpStore();
       const browserScriptStore = ctx.openBrowserScriptStore();
+      const coordRes = !opts.offline
+        ? await ctx.getCoordinatorClient().catch(() => null)
+        : null;
 
       const cleanup = () => {
         auditStore.close();
@@ -125,6 +128,7 @@ export function registerMcpCommand(
           auditStore,
           acpStore,
           browserScriptStore,
+          coordinatorClient: coordRes?.client ?? null,
         });
       } catch (err) {
         cleanup();

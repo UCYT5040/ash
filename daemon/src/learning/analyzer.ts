@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   ReviewerStyleProfileSchema,
+  type ReviewEditLog,
   type ReviewerStyleProfile,
   type ReviewSampleSource,
   type StyleExample,
@@ -260,4 +261,163 @@ export async function analyzeReviewerStyle(
     sampledAt: now,
     updatedAt: now,
   });
+}
+
+const editAnalysisJsonSchema = styleAnalysisJsonSchema.extend({
+  changeSummary: z.string(),
+});
+
+export function buildEditAnalysisPrompt(
+  currentProfile: ReviewerStyleProfile | null,
+  edits: readonly ReviewEditLog[],
+): string {
+  const capped = edits.slice(0, 30);
+  const formattedEdits = capped.map((edit, idx) => {
+    const lines = [
+      `### Edit ${idx + 1} [${edit.programSlug}/${edit.projectId} | baseline: ${edit.baselineSource} | ${edit.editCount} save(s) grouped]`,
+      `Changed fields: ${edit.changedFields.join(", ")}`,
+    ];
+    for (const field of edit.changedFields) {
+      if (field === "decision") {
+        lines.push(`- decision: ${edit.before.decision} -> ${edit.after.decision}`);
+      } else if (field === "deflateSeconds") {
+        lines.push(
+          `- deflateSeconds: ${edit.before.deflateSeconds ?? "null"} -> ${edit.after.deflateSeconds ?? "null"}`,
+        );
+      } else {
+        const b = String(edit.before[field as keyof typeof edit.before] ?? "");
+        const a = String(edit.after[field as keyof typeof edit.after] ?? "");
+        lines.push(`- ${field} BEFORE: ${trimSnippet(b, 400)}`);
+        lines.push(`- ${field} AFTER:  ${trimSnippet(a, 400)}`);
+      }
+    }
+    return lines.join("\n");
+  });
+
+  const existingSection = currentProfile
+    ? JSON.stringify(
+        {
+          overallSummary: currentProfile.overallSummary,
+          mannerisms: currentProfile.mannerisms,
+          justificationStyle: currentProfile.justificationStyle,
+          technicalFeaturesStyle: currentProfile.technicalFeaturesStyle,
+          makerNoteStyle: currentProfile.makerNoteStyle,
+          rejectMessageStyle: currentProfile.rejectMessageStyle,
+        },
+        null,
+        2,
+      )
+    : "(No existing style profile yet — create a fresh one strictly from the diffs below.)";
+
+  return [
+    "You are refining a Hack Club reviewer's writing style profile by examining recent edits they made to AI-generated review drafts.",
+    "Look closely at what changed between BEFORE and AFTER: note if the AI sounded too robotic, verbose, formal, repetitive, missed specific phrasing, or over/under-explained details.",
+    "Update the style guidance so future drafts match the reviewer's actual edits cleanly.",
+    "",
+    "Current style profile:",
+    existingSection,
+    "",
+    "Return ONLY valid JSON (no prose before or after) matching this exact object shape:",
+    JSON.stringify(
+      {
+        changeSummary: "1-2 sentence summary of what changed in the style profile based on these edits",
+        overallSummary: "Updated 2-3 sentence overview of the reviewer's voice",
+        mannerisms: ["Updated list of concrete habits and phrasing patterns"],
+        justificationStyle: "Updated guidance for internal approval justifications",
+        technicalFeaturesStyle: "Updated guidance for technical features",
+        makerNoteStyle: "Updated guidance for approval maker notes",
+        rejectMessageStyle: "Updated guidance for changes-requested and rejection notes",
+      },
+      null,
+      2,
+    ),
+    "",
+    "Recent grouped reviewer edits:",
+    "",
+    formattedEdits.join("\n\n"),
+  ].join("\n");
+}
+
+export interface AnalyzeReviewerEditsOptions {
+  provider: AcpProvider;
+  model: string;
+  currentProfile: ReviewerStyleProfile | null;
+  edits: readonly ReviewEditLog[];
+  timeoutMs?: number;
+  onStatus?: (message: string) => void;
+}
+
+export async function analyzeReviewerEdits(
+  options: AnalyzeReviewerEditsOptions,
+): Promise<{ profile: ReviewerStyleProfile; changeSummary: string }> {
+  const detected = detectAcpProviders().find((p) => p.id === options.provider);
+  if (!detected) {
+    throw new Error(
+      `ACP provider "${options.provider}" is not installed on PATH. Run \`ash acp providers\` to inspect available providers.`,
+    );
+  }
+  if (options.edits.length === 0) {
+    throw new Error("No recent edits were found to analyze.");
+  }
+
+  const prompt = buildEditAnalysisPrompt(options.currentProfile, options.edits);
+  let outputBuffer = "";
+  const launchArgs = buildAcpLaunchArgs(options.provider, detected.binaryPath, options.model);
+  const client = new AcpStdioClient(launchArgs, {
+    cwd: process.cwd(),
+    callbacks: {
+      onAssistantChunk(text) {
+        outputBuffer += text;
+      },
+      onPermissionRequest() {
+        return { optionId: null, cancelled: true };
+      },
+    },
+  });
+
+  let parsed: z.infer<typeof editAnalysisJsonSchema> | null = null;
+  try {
+    options.onStatus?.(
+      `Analyzing ${options.edits.length} recent edit(s) with ${detected.label} (${options.model})...`,
+    );
+    await client.initialize();
+    const session = await client.newSession(process.cwd(), []);
+    await client.setModel(session.sessionId, options.model, session.configOptions).catch(() => false);
+    await client.prompt(session.sessionId, prompt, options.timeoutMs ?? 180_000);
+
+    const raw = extractJsonObject(outputBuffer);
+    if (raw) {
+      const validated = editAnalysisJsonSchema.safeParse(raw);
+      if (validated.success) {
+        parsed = validated.data;
+      }
+    }
+  } finally {
+    await client.close();
+  }
+
+  const now = new Date().toISOString();
+  const baseProfile = options.currentProfile;
+  if (!parsed) {
+    throw new Error("ACP agent did not return a valid JSON style refinement.");
+  }
+
+  const updatedProfile = ReviewerStyleProfileSchema.parse({
+    overallSummary: parsed.overallSummary,
+    mannerisms: parsed.mannerisms,
+    justificationStyle: parsed.justificationStyle,
+    technicalFeaturesStyle: parsed.technicalFeaturesStyle,
+    makerNoteStyle: parsed.makerNoteStyle,
+    rejectMessageStyle: parsed.rejectMessageStyle,
+    examples: baseProfile?.examples ?? [],
+    ...(baseProfile?.stats ? { stats: baseProfile.stats } : {}),
+    ...(baseProfile?.sourcesUsed ? { sourcesUsed: baseProfile.sourcesUsed } : {}),
+    ...(baseProfile?.sampledAt ? { sampledAt: baseProfile.sampledAt } : {}),
+    updatedAt: now,
+  });
+
+  return {
+    profile: updatedProfile,
+    changeSummary: parsed.changeSummary,
+  };
 }

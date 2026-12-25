@@ -7,6 +7,7 @@ import {
 	type ReviewerStyleProfile
 } from '@ash/shared';
 import { asc, eq } from 'drizzle-orm';
+import { logActivity } from './activity';
 import type { CoordinatorDb } from './db';
 import { programReviewGuides, reviewerStyleProfiles } from './db/schema';
 
@@ -55,11 +56,41 @@ export function saveReviewerStyleProfile(
 		})
 		.run();
 
+	logActivity(
+		db,
+		{
+			reviewerId,
+			action: 'style.saved',
+			targetType: 'style_profile',
+			targetId: reviewerId,
+			details: {
+				exampleCount: validated.examples.length,
+				mannerismCount: validated.mannerisms.length,
+				sourcesUsed: validated.sourcesUsed ?? []
+			}
+		},
+		now
+	);
+
 	return validated;
 }
 
-export function clearReviewerStyleProfile(db: CoordinatorDb, reviewerId: string): void {
+export function clearReviewerStyleProfile(
+	db: CoordinatorDb,
+	reviewerId: string,
+	now: Date = new Date()
+): void {
 	db.delete(reviewerStyleProfiles).where(eq(reviewerStyleProfiles.reviewerId, reviewerId)).run();
+	logActivity(
+		db,
+		{
+			reviewerId,
+			action: 'style.cleared',
+			targetType: 'style_profile',
+			targetId: reviewerId
+		},
+		now
+	);
 }
 
 export function loadProgramReviewGuide(
@@ -152,11 +183,42 @@ export function saveProgramReviewGuide(
 		})
 		.run();
 
+	logActivity(
+		db,
+		{
+			reviewerId: updatedBy,
+			action: 'guide.updated',
+			targetType: 'review_guide',
+			targetId: record.programSlug,
+			programSlug: record.programSlug === '*' ? null : record.programSlug,
+			details: { length: record.content.length }
+		},
+		now
+	);
+
 	return record;
 }
 
-export function resetProgramReviewGuide(db: CoordinatorDb, programSlug: string): void {
+export function resetProgramReviewGuide(
+	db: CoordinatorDb,
+	programSlug: string,
+	actorReviewerId?: string,
+	now: Date = new Date()
+): void {
 	db.delete(programReviewGuides).where(eq(programReviewGuides.programSlug, programSlug)).run();
+	if (actorReviewerId) {
+		logActivity(
+			db,
+			{
+				reviewerId: actorReviewerId,
+				action: 'guide.reset',
+				targetType: 'review_guide',
+				targetId: programSlug,
+				programSlug: programSlug === '*' ? null : programSlug
+			},
+			now
+		);
+	}
 }
 
 export function loadLearningContext(

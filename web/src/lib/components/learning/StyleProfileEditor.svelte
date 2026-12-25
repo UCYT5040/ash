@@ -7,9 +7,10 @@
 
 	interface Props {
 		profile: ReviewerStyleProfile | null;
+		analyzing?: boolean;
 	}
 
-	let { profile }: Props = $props();
+	let { profile, analyzing = false }: Props = $props();
 
 	let overallSummary = $state(profile?.overallSummary ?? '');
 	let mannerismsText = $state((profile?.mannerisms ?? []).join('\n'));
@@ -72,12 +73,42 @@
 {#if !profile}
 	<StageCard
 		title="Saved Style Profile"
-		description="No style profile has been learned yet. Sample your past Ari or Horizons reviews above to generate one."
+		description={analyzing
+			? 'Sampling and analyzing your past reviews…'
+			: 'No style profile has been learned yet. Sample your past Ari or Horizons reviews above to generate one.'}
 	>
-		<p class="text-surface-500 text-xs">
-			Once generated, your style summary, mannerisms, and verbatim excerpts will appear here and
-			be injected into ACP triage prompts automatically.
-		</p>
+		{#if analyzing}
+			<div class="space-y-4">
+				<div class="flex flex-wrap gap-2">
+					<div class="placeholder h-5 w-28 animate-pulse rounded-full"></div>
+					<div class="placeholder h-5 w-20 animate-pulse rounded-full"></div>
+					<div class="placeholder h-5 w-32 animate-pulse rounded-full"></div>
+				</div>
+				<div class="space-y-1.5">
+					<div class="placeholder h-3.5 w-36 animate-pulse"></div>
+					<div class="placeholder h-20 w-full animate-pulse rounded-md"></div>
+				</div>
+				<div class="space-y-1.5">
+					<div class="placeholder h-3.5 w-48 animate-pulse"></div>
+					<div class="placeholder h-24 w-full animate-pulse rounded-md"></div>
+				</div>
+				<div class="grid gap-4 sm:grid-cols-2">
+					<div class="space-y-1.5">
+						<div class="placeholder h-3.5 w-40 animate-pulse"></div>
+						<div class="placeholder h-20 w-full animate-pulse rounded-md"></div>
+					</div>
+					<div class="space-y-1.5">
+						<div class="placeholder h-3.5 w-44 animate-pulse"></div>
+						<div class="placeholder h-20 w-full animate-pulse rounded-md"></div>
+					</div>
+				</div>
+			</div>
+		{:else}
+			<p class="text-surface-500 text-xs">
+				Once generated, your style summary, mannerisms, and verbatim excerpts will appear here and
+				be injected into ACP triage prompts automatically.
+			</p>
+		{/if}
 	</StageCard>
 {:else}
 	<form

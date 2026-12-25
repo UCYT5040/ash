@@ -7,6 +7,15 @@ import {
 	summarizeFeedbackAndChanges
 } from '../src/lib/feedback';
 import { sanitizeHtml } from '../src/lib/sanitize';
+import {
+	createGlobalCheckReport,
+	getReviewerEditStats,
+	listGlobalCheckReports,
+	listReviewerEditLogs,
+	markEditLogsAnalyzed,
+	recordGroupedReviewEdit,
+	updateGlobalCheckReportStatus
+} from '../src/lib/server/activity';
 import { CoordinatorService } from '../src/lib/server/coordinator';
 import { ensureSchema } from '../src/lib/server/db/init';
 import * as schema from '../src/lib/server/db/schema';
@@ -418,6 +427,152 @@ describe('review service', () => {
 
 			clearReviewerStyleProfile(db, 'U_STYLE');
 			expect(loadReviewerStyleProfile(db, 'U_STYLE')).toBeNull();
+		} finally {
+			sqlite.close();
+		}
+	});
+
+	test('groups repeated review edits, skips no-ops, tracks activity logs, and manages global reports', () => {
+		const { sqlite, db, now } = makeTestDb();
+		try {
+			const base = {
+				decision: 'approved' as const,
+				note: 'Great app!',
+				audit: 'Original AI audit',
+				technicalFeatures: 'TS CLI',
+				deflateSeconds: null,
+				deflationReason: ''
+			};
+
+			// No-op edit is ignored.
+			expect(
+				recordGroupedReviewEdit(
+					db,
+					{
+						programSlug: 'prog-a',
+						projectId: 'p1',
+						recommendationId: 'rec-1',
+						reviewerId: 'U_ME',
+						baselineSource: 'acp',
+						before: base,
+						after: { ...base }
+					},
+					now
+				)
+			).toBeNull();
+
+			// First edit creates group with editCount=1.
+			const first = recordGroupedReviewEdit(
+				db,
+				{
+					programSlug: 'prog-a',
+					projectId: 'p1',
+					recommendationId: 'rec-1',
+					reviewerId: 'U_ME',
+					baselineSource: 'acp',
+					before: base,
+					after: { ...base, note: 'Nice app!' }
+				},
+				now
+			);
+			expect(first?.editCount).toBe(1);
+			expect(first?.changedFields).toEqual(['note']);
+
+			// Second edit within 15m groups into the same row preserving original `before`.
+			const second = recordGroupedReviewEdit(
+				db,
+				{
+					programSlug: 'prog-a',
+					projectId: 'p1',
+					recommendationId: 'rec-1',
+					reviewerId: 'U_ME',
+					baselineSource: 'human',
+					before: { ...base, note: 'Nice app!' },
+					after: { ...base, note: 'Nice app, tested on Linux!', audit: 'Shorter audit' }
+				},
+				new Date(now.getTime() + 5 * 60_000)
+			);
+			expect(second?.editId).toBe(first?.editId);
+			expect(second?.editCount).toBe(2);
+			expect(second?.before.note).toBe('Great app!');
+			expect(second?.changedFields).toEqual(['note', 'audit']);
+
+			// Marking analyzed forces the next edit into a new group.
+			expect(
+				markEditLogsAnalyzed(db, 'U_ME', [first!.editId], { changeSummary: 'Shortened audits' }, now)
+			).toBe(1);
+
+			const third = recordGroupedReviewEdit(
+				db,
+				{
+					programSlug: 'prog-a',
+					projectId: 'p1',
+					recommendationId: 'rec-1',
+					reviewerId: 'U_ME',
+					baselineSource: 'human',
+					before: { ...base, note: 'Nice app, tested on Linux!', audit: 'Shorter audit' },
+					after: { ...base, note: 'Final edit!', audit: 'Shorter audit' }
+				},
+				new Date(now.getTime() + 6 * 60_000)
+			);
+			expect(third?.editId).not.toBe(first?.editId);
+			expect(third?.editCount).toBe(1);
+
+			const stats = getReviewerEditStats(db, 'U_ME');
+			expect(stats.totalGroupedEdits).toBe(2);
+			expect(stats.unanalyzedEdits).toBe(1);
+			expect(stats.totalIndividualSaves).toBe(3);
+			expect(listReviewerEditLogs(db, 'U_ME', { onlyUnanalyzed: true })).toHaveLength(1);
+
+			// Global check reports lifecycle + activity logs.
+			const report = createGlobalCheckReport(
+				db,
+				'U_ME',
+				{
+					programSlug: 'prog-a',
+					projectId: 'p1',
+					title: 'Detect itch.io broken downloads',
+					category: 'missing_check',
+					trigger: 'human_feedback',
+					suggestedCheckId: 'demo-host',
+					description: 'Reviewer flagged a recurring itch.io link issue that should be caught statically.'
+				},
+				now
+			);
+			expect(report.status).toBe('open');
+			expect(listGlobalCheckReports(db, { status: 'open' })).toHaveLength(1);
+
+			const resolved = updateGlobalCheckReportStatus(
+				db,
+				{
+					reportId: report.reportId,
+					actorReviewerId: 'U_OTHER',
+					status: 'resolved',
+					resolutionNote: 'Added check rule.'
+				},
+				new Date(now.getTime() + 60_000)
+			);
+			expect(resolved?.status).toBe('resolved');
+			expect(resolved?.resolutionNote).toBe('Added check rule.');
+
+			const dismissed = updateGlobalCheckReportStatus(
+				db,
+				{
+					reportId: report.reportId,
+					actorReviewerId: 'U_OTHER',
+					status: 'dismissed'
+				},
+				new Date(now.getTime() + 120_000)
+			);
+			expect(dismissed?.status).toBe('dismissed');
+
+			const activityRows = db.select().from(schema.activityLogs).all();
+			const actions = activityRows.map((r) => r.action);
+			expect(actions).toContain('draft.edited');
+			expect(actions).toContain('style.refined_from_edits');
+			expect(actions).toContain('global_report.created');
+			expect(actions).toContain('global_report.resolved');
+			expect(actions).toContain('global_report.dismissed');
 		} finally {
 			sqlite.close();
 		}

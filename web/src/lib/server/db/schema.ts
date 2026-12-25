@@ -165,6 +165,75 @@ export const programReviewGuides = sqliteTable('program_review_guides', {
 	updatedBy: text('updated_by')
 });
 
+export const reviewEditLogs = sqliteTable(
+	'review_edit_logs',
+	{
+		editId: text('edit_id').primaryKey(),
+		programSlug: text('program_slug').notNull(),
+		projectId: text('project_id').notNull(),
+		projectTitle: text('project_title'),
+		recommendationId: text('recommendation_id').notNull(),
+		reviewerId: text('reviewer_id').notNull(),
+		baselineSource: text('baseline_source').notNull(),
+		beforeJson: text('before_json').notNull(),
+		afterJson: text('after_json').notNull(),
+		changedFieldsJson: text('changed_fields_json').notNull(),
+		editCount: integer('edit_count').notNull(),
+		firstEditedAt: text('first_edited_at').notNull(),
+		lastEditedAt: text('last_edited_at').notNull(),
+		analyzedAt: text('analyzed_at')
+	},
+	(table) => [
+		index('idx_review_edit_logs_reviewer').on(table.reviewerId, table.lastEditedAt),
+		index('idx_review_edit_logs_group').on(
+			table.programSlug,
+			table.projectId,
+			table.reviewerId,
+			table.recommendationId
+		)
+	]
+);
+
+export const activityLogs = sqliteTable(
+	'activity_logs',
+	{
+		logId: text('log_id').primaryKey(),
+		reviewerId: text('reviewer_id').notNull(),
+		action: text('action').notNull(),
+		targetType: text('target_type').notNull(),
+		targetId: text('target_id').notNull(),
+		programSlug: text('program_slug'),
+		projectId: text('project_id'),
+		detailsJson: text('details_json'),
+		createdAt: text('created_at').notNull()
+	},
+	(table) => [index('idx_activity_logs_created').on(table.createdAt)]
+);
+
+export const globalCheckReports = sqliteTable(
+	'global_check_reports',
+	{
+		reportId: text('report_id').primaryKey(),
+		programSlug: text('program_slug').notNull(),
+		projectId: text('project_id').notNull(),
+		sessionId: text('session_id'),
+		reportedByReviewerId: text('reported_by_reviewer_id').notNull(),
+		title: text('title').notNull(),
+		category: text('category').notNull(),
+		trigger: text('trigger').notNull(),
+		suggestedCheckId: text('suggested_check_id'),
+		description: text('description').notNull(),
+		evidence: text('evidence'),
+		status: text('status').notNull(),
+		resolutionNote: text('resolution_note'),
+		resolvedByReviewerId: text('resolved_by_reviewer_id'),
+		resolvedAt: text('resolved_at'),
+		createdAt: text('created_at').notNull(),
+		updatedAt: text('updated_at').notNull()
+	},
+	(table) => [index('idx_global_check_reports_status').on(table.status, table.createdAt)]
+);
+
 export const programNames = sqliteTable('program_names', {
 	programId: text('program_id').primaryKey(),
 	name: text('name').notNull(),

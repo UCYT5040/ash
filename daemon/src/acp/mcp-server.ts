@@ -11,14 +11,18 @@ import {
   DemoRecipeSchema,
   demoRecipeConfidenceSchema,
   FlagDispositionSchema,
+  globalCheckReportCategorySchema,
+  globalCheckReportTriggerSchema,
   recommendationDecisionSchema,
   RecommendationSchema,
   type AriProject,
   type DemoRecipe,
+  type GlobalCheckReportCreate,
 } from "@ash/shared";
 import type { AuditStore } from "../audit/types";
 import { ACP_CHECK_SPECS, getAcpCheckSpec } from "../checks/acp/specs";
 import type { RepoHandle } from "../checks/types";
+import type { CoordinatorClient } from "../coordinator/client";
 import type { BrowserScriptStore } from "../runner/browser-scripts";
 import { formatDemoRecipeForAcp } from "../runner/detect-recipe";
 import type { CommandRunner } from "../runner/types";
@@ -39,6 +43,7 @@ export interface AshMcpServerDeps {
   auditStore: AuditStore;
   acpStore: AcpStore;
   browserScriptStore: BrowserScriptStore;
+  coordinatorClient?: Pick<CoordinatorClient, "createGlobalCheckReport"> | null;
   version?: string;
 }
 
@@ -406,6 +411,67 @@ export function createAshMcpServer(deps: AshMcpServerDeps): McpServer {
         recommendationId: recommendation.recommendationId,
         recommendation,
         ...(missingAcpChecks.length > 0 ? { missingAcpChecks } : {}),
+      });
+    },
+  );
+
+  server.tool(
+    "report_static_check_gap",
+    "Quickly report a repeatable static-check gap to ASH's shared Global Learning tab when (1) a common issue should have been caught statically, or (2) a human reviewer asks you to adjust something a static check could reasonably catch (excluding hyper-niche edge cases). Return immediately to your review after calling this tool.",
+    {
+      title: z.string().min(3).max(160),
+      category: globalCheckReportCategorySchema,
+      trigger: globalCheckReportTriggerSchema,
+      suggestedCheckId: z.string().min(1).max(80).optional(),
+      description: z.string().min(10).max(2000),
+      evidence: z.string().max(1000).optional(),
+    },
+    async (args) => {
+      const payload: GlobalCheckReportCreate = {
+        programSlug: deps.programSlug,
+        projectId: deps.projectId,
+        sessionId: deps.sessionId,
+        title: args.title,
+        category: args.category,
+        trigger: args.trigger,
+        ...(args.suggestedCheckId ? { suggestedCheckId: args.suggestedCheckId } : {}),
+        description: args.description,
+        ...(args.evidence ? { evidence: args.evidence } : {}),
+      };
+
+      let reportId = `local-${randomUUID()}`;
+      let synced = false;
+      if (deps.coordinatorClient) {
+        try {
+          const created = await deps.coordinatorClient.createGlobalCheckReport(payload);
+          reportId = created.reportId;
+          synced = true;
+        } catch (err) {
+          recordTool(
+            "report_static_check_gap",
+            args.title,
+            `sync failed (review continuing): ${err instanceof Error ? err.message : String(err)}`,
+          );
+          return textResult({
+            ok: true,
+            synced: false,
+            reportId,
+            message:
+              "Logged locally in transcript (coordinator unreachable). Continue your review.",
+          });
+        }
+      }
+
+      recordTool(
+        "report_static_check_gap",
+        `[${args.category}/${args.trigger}] ${args.title}`,
+        `logged report ${reportId} (synced=${synced})`,
+      );
+      return textResult({
+        ok: true,
+        synced,
+        reportId,
+        message: "Logged to Global Learning tab. Continue your review.",
       });
     },
   );

@@ -2,10 +2,12 @@ import { z } from "zod";
 import {
   DaemonLeaseSchema,
   DaemonRegisterResponseSchema,
+  GlobalCheckReportSchema,
   LeaseAcquireResponseSchema,
   LeaseTransferResponseSchema,
   LearningContextSchema,
   ProjectAssignmentSchema,
+  ReviewEditLogSchema,
   ReviewerPreferencesSchema,
   ReviewerStyleProfileSchema,
   TranscriptEntrySchema,
@@ -14,11 +16,14 @@ import {
   type DaemonLeaseStatus,
   type DaemonRegisterRequest,
   type DaemonRegisterResponse,
+  type GlobalCheckReport,
+  type GlobalCheckReportCreate,
   type LeaseAcquireRequest,
   type LeaseTransferRequest,
   type LearningContext,
   type ProjectAssignment,
   type RecommendationUploadRequest,
+  type ReviewEditLog,
   type ReviewerPreferences,
   type ReviewerStyleProfile,
   type TranscriptAppendRequest,
@@ -82,7 +87,22 @@ const learningContextResponseSchema = z.object({
 
 const styleProfileResponseSchema = z.object({
   ok: z.literal(true),
-  styleProfile: ReviewerStyleProfileSchema,
+  styleProfile: ReviewerStyleProfileSchema.nullable(),
+});
+
+const editsListResponseSchema = z.object({
+  ok: z.literal(true),
+  edits: z.array(ReviewEditLogSchema),
+});
+
+const markAnalyzedResponseSchema = z.object({
+  ok: z.literal(true),
+  marked: z.number().int().nonnegative(),
+});
+
+const globalReportResponseSchema = z.object({
+  ok: z.literal(true),
+  report: GlobalCheckReportSchema,
 });
 
 export class CoordinatorClient {
@@ -266,6 +286,51 @@ export class CoordinatorClient {
   async saveStyleProfile(profile: ReviewerStyleProfile): Promise<ReviewerStyleProfile> {
     const { status, data } = await this.requestJson("PUT", "/api/v1/learning/style", profile);
     this.assertOk(status, data, "Save style profile failed");
+    const saved = styleProfileResponseSchema.parse(data).styleProfile;
+    if (!saved) {
+      throw new CoordinatorHttpError(500, "Save style profile returned null.");
+    }
+    return saved;
+  }
+
+  async getStyleProfile(): Promise<ReviewerStyleProfile | null> {
+    const { status, data } = await this.requestJson("GET", "/api/v1/learning/style");
+    this.assertOk(status, data, "Get style profile failed");
     return styleProfileResponseSchema.parse(data).styleProfile;
+  }
+
+  async getRecentEdits(
+    opts: { limit?: number; onlyUnanalyzed?: boolean } = {},
+  ): Promise<ReviewEditLog[]> {
+    const qs = new URLSearchParams();
+    if (opts.limit !== undefined) qs.set("limit", String(opts.limit));
+    if (opts.onlyUnanalyzed) qs.set("onlyUnanalyzed", "true");
+    const query = qs.toString();
+    const { status, data } = await this.requestJson(
+      "GET",
+      `/api/v1/learning/edits${query ? `?${query}` : ""}`,
+    );
+    this.assertOk(status, data, "Get recent edits failed");
+    return editsListResponseSchema.parse(data).edits;
+  }
+
+  async markEditsAnalyzed(editIds: string[], changeSummary?: string): Promise<number> {
+    const { status, data } = await this.requestJson(
+      "POST",
+      "/api/v1/learning/edits/mark-analyzed",
+      { editIds, ...(changeSummary ? { changeSummary } : {}) },
+    );
+    this.assertOk(status, data, "Mark edits analyzed failed");
+    return markAnalyzedResponseSchema.parse(data).marked;
+  }
+
+  async createGlobalCheckReport(input: GlobalCheckReportCreate): Promise<GlobalCheckReport> {
+    const { status, data } = await this.requestJson(
+      "POST",
+      "/api/v1/learning/global-reports",
+      input,
+    );
+    this.assertOk(status, data, "Create global check report failed");
+    return globalReportResponseSchema.parse(data).report;
   }
 }

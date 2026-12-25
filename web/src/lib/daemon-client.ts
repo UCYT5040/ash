@@ -1,6 +1,7 @@
 import type {
 	AcpAvailableCommand,
 	AcpSession,
+	AnalyzeEditsRequest,
 	AriProgramQueue,
 	AriProject,
 	AriProjectReadme,
@@ -355,6 +356,22 @@ export function startLearningJob(
 		token,
 		body
 	});
+}
+
+export function startAnalyzeEditsJob(
+	baseUrl: string,
+	token: string,
+	body: AnalyzeEditsRequest
+): Promise<{ ok: true; job: DaemonJobSummary }> {
+	return daemonFetch<{ ok: true; job: DaemonJobSummary }>(
+		baseUrl,
+		'/api/learning/analyze-edits',
+		{
+			method: 'POST',
+			token,
+			body
+		}
+	);
 }
 
 export function getAriPrograms(baseUrl: string, token: string): Promise<AriProgramsResponse> {

@@ -113,6 +113,7 @@ export function buildTriagePrompt(input: BuildTriagePromptInput): string {
     "   - `draftNote`: write a warm, encouraging, constructive maker-facing note / changes / rejection message (always reviewed by a human before sending; include deflation reasoning if hours were deflated).",
     "   - `flagDispositions`: cover any failed/warning static checks or Ari flags (explain clearly; never casually dismiss Ari flags).",
     "   - `deflateSeconds` and `deflationReason`: suggest specific commit/lapse deflation reasoning if hours appear inflated (weighing art/assets and overall quality).",
+    "6. If you encounter a repeatable issue that should have been handled by a static check (or a human asks you to adjust something a static check could reasonably catch — skip hyper-niche edge cases), call `report_static_check_gap` briefly and immediately continue your review.",
     "",
     input.reviewGuide?.trim() || DEFAULT_REVIEW_GUIDE_MARKDOWN,
   ];
@@ -188,6 +189,7 @@ export function buildDeterministicRejectionReviewPrompt(
     "Instructions:",
     "- Unless there is a clear circumstance that proves a blocking check wrong (a false positive), do not do anything: do NOT call `record_acp_check`, `submit_recommendation`, `set_demo_recipe`, or `save_browser_script`. Just briefly confirm that the deterministic rejection stands.",
     "- Only if concrete evidence proves the failed blocking check(s) wrong: explain why, record all 9 ACP checks via `record_acp_check`, and call `submit_recommendation` (dismissing the false-positive check(s) in `flagDispositions`) to supersede the deterministic rejection.",
+    "- If a blocking check appears broken in a repeatable way (not a hyper-niche edge case), quickly call `report_static_check_gap` and continue.",
   ];
 
   if (handoffTranscript && handoffTranscript.length > 0) {
@@ -278,6 +280,8 @@ function buildMcpEnv(configPathOverride?: string): AcpMcpServerEnv[] {
     "ASH_ARI_COOKIE",
     "ARI_BASE_URL",
     "ARI_COOKIE",
+    "ASH_COORDINATOR_URL",
+    "ASH_COORDINATOR_TOKEN",
   ];
   const env: AcpMcpServerEnv[] = [];
   for (const key of keys) {
@@ -493,7 +497,7 @@ export async function runTriage(options: RunTriageOptions): Promise<TriageResult
             "",
             options.feedbackPrompt.trim(),
             "",
-            "Please address every item above, update any affected ACP checks (`record_acp_check`) or DemoRecipe (`set_demo_recipe`) if needed, and call `submit_recommendation` with a revised recommendation reflecting this feedback.",
+            "Please address every item above, update any affected ACP checks (`record_acp_check`) or DemoRecipe (`set_demo_recipe`) if needed, and call `submit_recommendation` with a revised recommendation reflecting this feedback. If the reviewer asked for a fix that a static check should reasonably have caught (excluding hyper-niche edge cases), quickly call `report_static_check_gap` and continue.",
           ].join("\n")
         : isDeterministicReview && options.deterministicRejection
           ? buildDeterministicRejectionReviewPrompt({

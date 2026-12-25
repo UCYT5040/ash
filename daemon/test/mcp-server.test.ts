@@ -100,6 +100,7 @@ describe("acp/mcp-server", () => {
         "list_repo_files",
         "read_repo_file",
         "record_acp_check",
+        "report_static_check_gap",
         "run_command",
         "save_browser_script",
         "set_demo_recipe",

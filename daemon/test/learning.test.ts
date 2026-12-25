@@ -1,14 +1,24 @@
 import { describe, expect, test } from "bun:test";
-import type { AriProject, AuditBundle, ReviewerStyleProfile } from "@ash/shared";
+import type { AriProject, AuditBundle, GlobalCheckReportCreate, ReviewEditLog, ReviewerStyleProfile } from "@ash/shared";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { createAshMcpServer } from "../src/acp/mcp-server";
+import { createSqliteAcpStore } from "../src/acp/store";
 import { buildTriagePrompt } from "../src/acp/triage";
+import { createSqliteAuditStore } from "../src/audit/sqlite-store";
 import { normalizeHorizonsCookie } from "../src/config/credentials";
 import { HorizonsAdapter, HorizonsAuthError } from "../src/horizons/adapter";
-import { buildStyleAnalysisPrompt, selectCuratedExamples } from "../src/learning/analyzer";
+import {
+  buildEditAnalysisPrompt,
+  buildStyleAnalysisPrompt,
+  selectCuratedExamples,
+} from "../src/learning/analyzer";
 import {
   computeSampleStats,
   sampleHorizonsPastReviews,
   type SampledPastReview,
 } from "../src/learning/sampler";
+import { createSqliteBrowserScriptStore } from "../src/runner/browser-scripts";
 
 function makeMockFetch(handlers: Record<string, () => Response>): typeof fetch {
   return (async (input: string | URL | Request) => {
@@ -262,5 +272,107 @@ describe("learning/analyzer & triage prompt injection", () => {
     expect(prompt).toContain("Reviewer Writing Style Profile");
     expect(prompt).toContain("Warm, concise, evidence-driven.");
     expect(prompt).toContain("Opens maker notes with 'Super clean'");
+    expect(prompt).toContain("report_static_check_gap");
+
+    const edit: ReviewEditLog = {
+      editId: "ed_1",
+      programSlug: "prog_1",
+      projectId: "sub_1",
+      recommendationId: "rec_1",
+      reviewerId: "U_ME",
+      baselineSource: "acp",
+      before: {
+        decision: "approved",
+        note: "Congratulations on completing your submission!",
+        audit: "AI verbose audit",
+        technicalFeatures: "Stack",
+        deflateSeconds: null,
+        deflationReason: "",
+      },
+      after: {
+        decision: "approved",
+        note: "Nice work, works great!",
+        audit: "Short human audit",
+        technicalFeatures: "Stack",
+        deflateSeconds: null,
+        deflationReason: "",
+      },
+      changedFields: ["note", "audit"],
+      editCount: 2,
+      firstEditedAt: "2026-12-24T00:00:00.000Z",
+      lastEditedAt: "2026-12-24T00:04:00.000Z",
+      analyzedAt: null,
+    };
+    const editPrompt = buildEditAnalysisPrompt(styleProfile, [edit]);
+    expect(editPrompt).toContain("Congratulations on completing your submission!");
+    expect(editPrompt).toContain("Nice work, works great!");
+    expect(editPrompt).toContain("2 save(s) grouped");
+  });
+
+  test("report_static_check_gap MCP tool posts to coordinator and logs to session transcript", async () => {
+    const auditStore = createSqliteAuditStore(":memory:");
+    const acpStore = createSqliteAcpStore(":memory:");
+    const browserScriptStore = createSqliteBrowserScriptStore(":memory:");
+    const captured: GlobalCheckReportCreate[] = [];
+
+    const mcpServer = createAshMcpServer({
+      programSlug: "phantom",
+      projectId: "sub_9",
+      sessionId: "sess_9",
+      commitSha: "deadbeef",
+      project: makeFakeProject(),
+      repo: null,
+      runner: null,
+      auditStore,
+      acpStore,
+      browserScriptStore,
+      coordinatorClient: {
+        async createGlobalCheckReport(input) {
+          captured.push(input);
+          return {
+            ...input,
+            reportId: "rep_1",
+            reportedByReviewerId: "U_ME",
+            status: "open",
+            resolutionNote: null,
+            resolvedByReviewerId: null,
+            resolvedAt: null,
+            createdAt: "2026-12-25T00:00:00.000Z",
+            updatedAt: "2026-12-25T00:00:00.000Z",
+          };
+        },
+      },
+    });
+
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "ash-test", version: "0.0.0" });
+    try {
+      await Promise.all([mcpServer.connect(serverTransport), client.connect(clientTransport)]);
+      const res = await client.callTool({
+        name: "report_static_check_gap",
+        arguments: {
+          title: "Catch empty demo links returning 404",
+          category: "missing_check",
+          trigger: "human_feedback",
+          suggestedCheckId: "demo-host",
+          description: "Multiple submissions had live URLs returning HTTP 404 during review.",
+          evidence: "HTTP 404 on https://example.vercel.app",
+        },
+      });
+      expect(res.isError).toBeFalsy();
+      expect(captured).toHaveLength(1);
+      expect(captured[0]?.programSlug).toBe("phantom");
+      expect(captured[0]?.projectId).toBe("sub_9");
+      expect(captured[0]?.title).toBe("Catch empty demo links returning 404");
+
+      const transcript = acpStore.getTranscript("sess_9");
+      expect(transcript.some((t) => t.content.includes("report_static_check_gap"))).toBe(true);
+    } finally {
+      await client.close();
+      await mcpServer.close();
+      auditStore.close();
+      acpStore.close();
+      browserScriptStore.close();
+    }
   });
 });

@@ -137,6 +137,63 @@ const SCHEMA_SQL = `
     updated_by TEXT
   );
 
+  CREATE TABLE IF NOT EXISTS review_edit_logs (
+    edit_id TEXT PRIMARY KEY,
+    program_slug TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    project_title TEXT,
+    recommendation_id TEXT NOT NULL,
+    reviewer_id TEXT NOT NULL,
+    baseline_source TEXT NOT NULL,
+    before_json TEXT NOT NULL,
+    after_json TEXT NOT NULL,
+    changed_fields_json TEXT NOT NULL,
+    edit_count INTEGER NOT NULL,
+    first_edited_at TEXT NOT NULL,
+    last_edited_at TEXT NOT NULL,
+    analyzed_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_review_edit_logs_reviewer
+    ON review_edit_logs (reviewer_id, last_edited_at);
+  CREATE INDEX IF NOT EXISTS idx_review_edit_logs_group
+    ON review_edit_logs (program_slug, project_id, reviewer_id, recommendation_id);
+
+  CREATE TABLE IF NOT EXISTS activity_logs (
+    log_id TEXT PRIMARY KEY,
+    reviewer_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target_type TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    program_slug TEXT,
+    project_id TEXT,
+    details_json TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_activity_logs_created
+    ON activity_logs (created_at);
+
+  CREATE TABLE IF NOT EXISTS global_check_reports (
+    report_id TEXT PRIMARY KEY,
+    program_slug TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    session_id TEXT,
+    reported_by_reviewer_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    category TEXT NOT NULL,
+    trigger TEXT NOT NULL,
+    suggested_check_id TEXT,
+    description TEXT NOT NULL,
+    evidence TEXT,
+    status TEXT NOT NULL,
+    resolution_note TEXT,
+    resolved_by_reviewer_id TEXT,
+    resolved_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_global_check_reports_status
+    ON global_check_reports (status, created_at);
+
   CREATE TABLE IF NOT EXISTS program_names (
     program_id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
