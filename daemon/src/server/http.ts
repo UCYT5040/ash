@@ -1,3 +1,4 @@
+import path from "node:path";
 import {
   AnalyzeEditsRequestSchema,
   ariDecisionDraftSchema,
@@ -12,6 +13,7 @@ import {
 } from "../acp/providers";
 import { AriAdapter, AriAuthError, AriHttpError } from "../ari/adapter";
 import { createSqliteAuditStore } from "../audit/sqlite-store";
+import { ensureRepoCloned } from "../checks/repo";
 import { collectDoctorReport } from "../cli/commands/doctor";
 import { createCliContext } from "../cli/context";
 import {
@@ -963,6 +965,20 @@ export async function createDaemonServer(
           let cmd = data.command;
           let port = data.port;
           let launchMode = data.launchMode;
+          let cwd = data.cwd?.trim() || undefined;
+          let fetchedProject: Awaited<ReturnType<AriAdapter["getProject"]>> | null = null;
+
+          const loadProject = async () => {
+            if (fetchedProject) return fetchedProject;
+            const ariCred = await loadAriCookie(options.credentialOptions);
+            if (!ariCred) return null;
+            const adapter = new AriAdapter({
+              baseUrl: resolveBaseUrl(config),
+              cookie: ariCred.value,
+            });
+            fetchedProject = await adapter.getProject(data.programSlug, data.projectId);
+            return fetchedProject;
+          };
 
           if (!launchMode && !demoUrl && !cmd) {
             const acpStore = createSqliteAcpStore();
@@ -979,13 +995,8 @@ export async function createDaemonServer(
               auditStore.close();
             }
             if (!recipe) {
-              const ariCred = await loadAriCookie(options.credentialOptions);
-              if (ariCred) {
-                const adapter = new AriAdapter({
-                  baseUrl: resolveBaseUrl(config),
-                  cookie: ariCred.value,
-                });
-                const project = await adapter.getProject(data.programSlug, data.projectId);
+              const project = await loadProject();
+              if (project) {
                 recipe = await detectDemoRecipe({ project });
               }
             }
@@ -993,6 +1004,9 @@ export async function createDaemonServer(
               demoUrl = recipe.url;
               cmd = recipe.startCmd;
               port = recipe.port;
+              if (!cwd && recipe.cwd?.trim()) {
+                cwd = recipe.cwd.trim();
+              }
               launchMode =
                 recipe.launchMode ?? (demoUrl ? "browser" : cmd ? "terminal" : "none");
             } else {
@@ -1003,6 +1017,23 @@ export async function createDaemonServer(
 
           let runner;
           if (launchMode === "terminal" || launchMode === "gui") {
+            if (!cwd || !path.isAbsolute(cwd)) {
+              const project = await loadProject();
+              if (project?.ship.repoUrl) {
+                const repo = await ensureRepoCloned(project.ship.repoUrl, { fetch: false });
+                if (cwd) {
+                  const candidate = path.resolve(repo.path, cwd);
+                  const rel = path.relative(repo.path, candidate);
+                  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+                    return json({ error: `Recipe cwd "${cwd}" escapes the repository root.` }, 400);
+                  }
+                  cwd = candidate;
+                } else {
+                  cwd = repo.path;
+                }
+              }
+            }
+
             const requested = data.sandbox ?? runnerConfig.backend;
             runner =
               requested === "bottles"
@@ -1028,7 +1059,7 @@ export async function createDaemonServer(
               launchMode,
               url: demoUrl,
               command: cmd,
-              cwd: data.cwd,
+              cwd,
               runner,
               network: data.network,
               ports: port ? [port] : undefined,
