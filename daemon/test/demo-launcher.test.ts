@@ -157,7 +157,7 @@ describe("runner/demo-store", () => {
     const dbPath = path.join(dir, "legacy.db");
 
     const raw = new Database(dbPath, { create: true });
-    raw.exec(`
+    raw.run(`
       CREATE TABLE demos (
         program_slug TEXT NOT NULL,
         project_id TEXT NOT NULL,

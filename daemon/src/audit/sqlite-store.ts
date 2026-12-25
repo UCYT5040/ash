@@ -72,9 +72,9 @@ export class SqliteAuditStore implements AuditStore {
       mkdirSync(path.dirname(dbPath), { recursive: true });
     }
     this.db = new Database(dbPath, { create: true });
-    this.db.exec("PRAGMA journal_mode = WAL;");
-    this.db.exec("PRAGMA busy_timeout = 5000;");
-    this.db.exec(SCHEMA_SQL);
+    this.db.run("PRAGMA journal_mode = WAL;");
+    this.db.run("PRAGMA busy_timeout = 5000;");
+    this.db.run(SCHEMA_SQL);
   }
 
   getByFingerprint(fingerprint: string): AuditRecord | null {
