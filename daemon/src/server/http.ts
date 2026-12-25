@@ -1,4 +1,8 @@
-import { AnalyzeEditsRequestSchema, LearningTrainRequestSchema } from "@ash/shared";
+import {
+  AnalyzeEditsRequestSchema,
+  ariDecisionDraftSchema,
+  LearningTrainRequestSchema,
+} from "@ash/shared";
 import { z } from "zod";
 import { createSqliteAcpStore } from "../acp/store";
 import { probeAcpAvailableCommands } from "../acp/triage";
@@ -6,7 +10,7 @@ import {
   detectAcpProviders,
   listProviderModels,
 } from "../acp/providers";
-import { AriAdapter } from "../ari/adapter";
+import { AriAdapter, AriAuthError, AriHttpError } from "../ari/adapter";
 import { createSqliteAuditStore } from "../audit/sqlite-store";
 import { collectDoctorReport } from "../cli/commands/doctor";
 import { createCliContext } from "../cli/context";
@@ -195,6 +199,12 @@ const acpChatSchema = z.object({
 const acpCommandsProbeSchema = z.object({
   programSlug: z.string().min(1),
   projectId: z.string().min(1),
+});
+
+const ariDraftSaveSchema = z.object({
+  programSlug: z.string().min(1),
+  projectId: z.string().min(1),
+  draft: ariDecisionDraftSchema,
 });
 
 function secretSummary(cred: LoadedCredential | null) {
@@ -726,6 +736,38 @@ export async function createDaemonServer(
             projectId,
             readme,
           });
+        }
+
+        if (request.method === "POST" && pathname === "/api/ari/draft") {
+          const bodyRes = await parseJson(request, ariDraftSaveSchema);
+          if (!bodyRes.ok) return withCors(bodyRes.response, cors);
+
+          const ariCred = await loadAriCookie(options.credentialOptions);
+          if (!ariCred) {
+            return json({ error: "Ari session cookie is not configured." }, 400);
+          }
+
+          const adapter = new AriAdapter({
+            baseUrl: resolveBaseUrl(config),
+            cookie: ariCred.value,
+          });
+          try {
+            await adapter.saveDraft(
+              bodyRes.data.programSlug,
+              bodyRes.data.projectId,
+              bodyRes.data.draft,
+            );
+          } catch (err) {
+            if (err instanceof AriAuthError) {
+              return json({ error: err.message }, 401);
+            }
+            if (err instanceof AriHttpError) {
+              return json({ error: err.message }, err.status);
+            }
+            throw err;
+          }
+          const ariUrl = `${adapter.baseUrl}/p/${encodeURIComponent(bodyRes.data.programSlug)}/review/${encodeURIComponent(bodyRes.data.projectId)}`;
+          return json({ ok: true, ariUrl });
         }
 
         // --- Config ---

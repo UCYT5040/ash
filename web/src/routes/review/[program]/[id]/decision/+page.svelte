@@ -19,5 +19,7 @@
 		recommendation={effectiveRec}
 		humanReview={data.snapshot.latestHumanReview}
 		ariUrl={review.ariUrl}
+		daemonConnected={Boolean(review.daemon)}
+		onSendToAri={(draft) => review.saveDraftToAri(draft)}
 	/>
 </div>

@@ -2,6 +2,7 @@ import type {
 	AcpAvailableCommand,
 	AcpSession,
 	AnalyzeEditsRequest,
+	AriDecisionDraft,
 	AriProgramQueue,
 	AriProject,
 	AriProjectReadme,
@@ -607,6 +608,18 @@ export function getAriReadme(
 	return daemonFetch<AriReadmeResponse>(baseUrl, `/api/ari/readme?${qs.toString()}`, {
 		token,
 		signal
+	});
+}
+
+export function saveAriDraft(
+	baseUrl: string,
+	token: string,
+	body: { programSlug: string; projectId: string; draft: AriDecisionDraft }
+): Promise<{ ok: true; ariUrl: string }> {
+	return daemonFetch<{ ok: true; ariUrl: string }>(baseUrl, '/api/ari/draft', {
+		method: 'POST',
+		token,
+		body
 	});
 }
 

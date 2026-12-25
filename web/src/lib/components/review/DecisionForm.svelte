@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type {
+		AriDecisionDraft,
 		AriProject,
 		HumanReview,
 		Recommendation,
@@ -13,11 +14,13 @@
 		LoaderCircle,
 		RotateCcw,
 		Save,
+		Send,
 		ShieldAlert,
 		XCircle,
 		AlertTriangle
 	} from '@lucide/svelte';
 	import { enhance } from '$app/forms';
+	import { invalidateAll } from '$app/navigation';
 	import OptionCard from '#lib/components/OptionCard.svelte';
 	import StageCard from '#lib/components/daemon/StageCard.svelte';
 	import { toaster } from '#lib/toaster';
@@ -27,9 +30,18 @@
 		recommendation: Recommendation | null;
 		humanReview: HumanReview | null;
 		ariUrl: string;
+		daemonConnected?: boolean;
+		onSendToAri?: (draft: AriDecisionDraft) => Promise<{ ok: true; ariUrl: string }>;
 	}
 
-	let { project, recommendation, humanReview, ariUrl }: Props = $props();
+	let {
+		project,
+		recommendation,
+		humanReview,
+		ariUrl,
+		daemonConnected = false,
+		onSendToAri
+	}: Props = $props();
 
 	function pickInitialDecision(): RecommendationDecision {
 		if (humanReview?.finalDecision) return humanReview.finalDecision;
@@ -92,6 +104,8 @@
 			[]
 	);
 	let saving = $state(false);
+	let sendingToAri = $state(false);
+	let formEl = $state<HTMLFormElement | null>(null);
 	let saveMessage = $state<string | null>(null);
 
 	const deflateSecondsValue = $derived.by(() => {
@@ -135,6 +149,60 @@
 		while (next.length <= idx) next.push(false);
 		next[idx] = !next[idx];
 		checklistState = next;
+	}
+
+	async function sendToAri() {
+		if (!onSendToAri || !daemonConnected || sendingToAri || saving) return;
+		const ariTab = window.open('about:blank', '_blank');
+		sendingToAri = true;
+		saveMessage = null;
+		try {
+			if (formEl) {
+				await fetch('?/saveDraft', {
+					method: 'POST',
+					body: new FormData(formEl),
+					headers: { accept: 'application/json' }
+				}).catch(() => {});
+			}
+
+			const draftPayload: AriDecisionDraft = {
+				note,
+				audit,
+				technicalFeatures,
+				deflationReason,
+				adjustments: project?.draft?.adjustments ?? {},
+				deflateSeconds: deflateSecondsValue ? Number.parseInt(deflateSecondsValue, 10) : null,
+				collaboratorDeflates: project?.draft?.collaboratorDeflates ?? {},
+				collaboratorNotes: project?.draft?.collaboratorNotes ?? {},
+				fieldValues: project?.draft?.fieldValues ?? {},
+				checks: checklistState,
+				fixChecks: project?.draft?.fixChecks ?? []
+			};
+
+			const res = await onSendToAri(draftPayload);
+			const targetUrl = res.ariUrl || ariUrl;
+			if (ariTab && !ariTab.closed) {
+				ariTab.location.href = targetUrl;
+			} else {
+				window.open(targetUrl, '_blank', 'noopener,noreferrer');
+			}
+			saveMessage = 'Draft saved to Ari and opened in a new tab.';
+			void invalidateAll();
+			toaster.success({
+				title: 'Draft sent to Ari',
+				description: 'Opened in Ari — review and submit there when ready.'
+			});
+		} catch (err) {
+			if (ariTab && !ariTab.closed) {
+				ariTab.close();
+			}
+			toaster.error({
+				title: 'Could not send draft to Ari',
+				description: err instanceof Error ? err.message : String(err)
+			});
+		} finally {
+			sendingToAri = false;
+		}
 	}
 </script>
 
@@ -188,6 +256,7 @@
 	{/if}
 
 	<form
+		bind:this={formEl}
 		method="POST"
 		action="?/saveDraft"
 		class="space-y-6"
@@ -201,7 +270,7 @@
 					saveMessage = 'Draft saved in ASH.';
 					toaster.success({
 						title: 'Draft saved',
-						description: 'Ari is read-only for now — copy your notes into Ari to submit.'
+						description: 'Use Send to Ari when ready to save a draft in Ari.'
 					});
 				} else if (result.type === 'failure') {
 					toaster.error({
@@ -221,7 +290,7 @@
 
 		<StageCard
 			title="Your Decision"
-			description="Save your review draft in ASH. Ari stays read-only for now — copy your final text into Ari when ready."
+			description="Save your draft in ASH or send it as a draft to Ari. ASH does not submit decisions directly."
 		>
 			<div class="grid gap-3 sm:grid-cols-3">
 				<OptionCard selected={decision === 'approved'} class="flex flex-col gap-1.5 p-4">
@@ -422,7 +491,7 @@
 				{:else if humanReview}
 					Last saved · Status: <span class="capitalize">{humanReview.status}</span>
 				{:else}
-					Ari is read-only — copy notes into Ari to submit.
+					Save a draft to Ari and open it there to review and submit — ASH does not submit decisions directly.
 				{/if}
 			</div>
 
@@ -431,13 +500,34 @@
 					<span>Open in Ari</span>
 					<ExternalLink class="h-4 w-4" />
 				</a>
-				<button type="submit" class="btn preset-filled-primary-500" disabled={saving}>
+				<button
+					type="submit"
+					class="btn preset-tonal-surface"
+					disabled={saving || sendingToAri}
+				>
 					{#if saving}
 						<LoaderCircle class="h-4 w-4 animate-spin" />
 						<span>Saving...</span>
 					{:else}
 						<Save class="h-4 w-4" />
 						<span>Save draft in ASH</span>
+					{/if}
+				</button>
+				<button
+					type="button"
+					class="btn preset-filled-primary-500"
+					disabled={!daemonConnected || sendingToAri || saving}
+					title={!daemonConnected
+						? 'Connect your local daemon to send drafts to Ari'
+						: 'Save draft to Ari and open it in a new tab'}
+					onclick={() => void sendToAri()}
+				>
+					{#if sendingToAri}
+						<LoaderCircle class="h-4 w-4 animate-spin" />
+						<span>Sending...</span>
+					{:else}
+						<Send class="h-4 w-4" />
+						<span>Send to Ari</span>
 					{/if}
 				</button>
 			</div>

@@ -404,6 +404,86 @@ describe("daemon HTTP server", () => {
           .status,
       ).toBe(400);
 
+      // /api/ari/draft validates payload and missing Ari cookie.
+      const badDraftRes = await fetch(`${handle.url}/api/ari/draft`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ programSlug: "demo", projectId: "p1" }),
+      });
+      expect(badDraftRes.status).toBe(400);
+
+      const draftNoCookieRes = await fetch(`${handle.url}/api/ari/draft`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          programSlug: "demo",
+          projectId: "p1",
+          draft: {
+            note: "Hi!",
+            audit: "Looks good",
+            technicalFeatures: "TS web app",
+            deflationReason: "",
+            adjustments: {},
+            deflateSeconds: null,
+            collaboratorDeflates: {},
+            collaboratorNotes: {},
+            fieldValues: {},
+            checks: [],
+            fixChecks: [],
+          },
+        }),
+      });
+      expect(draftNoCookieRes.status).toBe(400);
+
+      // /api/ari/draft succeeds with cookie and mocked Ari endpoint.
+      const origFetch = globalThis.fetch;
+      await fetch(`${handle.url}/api/secrets/ari`, {
+        method: "PUT",
+        headers: authHeaders,
+        body: JSON.stringify({ cookie: "ari_session=test-draft", verify: false }),
+      });
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const u = String(input);
+        if (u.includes("ari.hackclub.com/p/demo/review/p1/draft")) {
+          return Response.json({ ok: true });
+        }
+        return origFetch(input, init);
+      }) as typeof fetch;
+      try {
+        const okDraftRes = await fetch(`${handle.url}/api/ari/draft`, {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({
+            programSlug: "demo",
+            projectId: "p1",
+            draft: {
+              note: "Hi!",
+              audit: "Looks good",
+              technicalFeatures: "TS web app",
+              deflationReason: "",
+              adjustments: {},
+              deflateSeconds: null,
+              collaboratorDeflates: {},
+              collaboratorNotes: {},
+              fieldValues: {},
+              checks: [],
+              fixChecks: [],
+            },
+          }),
+        });
+        expect(okDraftRes.status).toBe(200);
+        expect(await okDraftRes.json()).toEqual({
+          ok: true,
+          ariUrl: "https://ari.hackclub.com/p/demo/review/p1",
+        });
+      } finally {
+        globalThis.fetch = origFetch;
+        await fetch(`${handle.url}/api/secrets/ari`, {
+          method: "DELETE",
+          headers: authHeaders,
+        });
+      }
+
       // /api/acp/sessions, /api/acp/commands, and /api/acp/chat validation.
       expect(
         (await fetch(`${handle.url}/api/acp/sessions`, { headers: authHeaders })).status,

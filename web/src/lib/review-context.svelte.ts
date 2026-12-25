@@ -1,5 +1,6 @@
 import type {
 	AcpAvailableCommand,
+	AriDecisionDraft,
 	AriProject,
 	AriProjectReadme,
 	AuditBundle,
@@ -19,6 +20,7 @@ import {
 	listDaemonJobs,
 	listDemos,
 	probeAcpCommands,
+	saveAriDraft,
 	sendAcpChat,
 	startCheckJob,
 	startDemo,
@@ -383,6 +385,19 @@ export class ReviewState {
 		} finally {
 			this.demoBusy = false;
 		}
+	}
+
+	async saveDraftToAri(draft: AriDecisionDraft): Promise<{ ok: true; ariUrl: string }> {
+		if (!this.daemon) {
+			throw new Error('Local daemon is not connected — make sure ash daemon is running.');
+		}
+		const res = await saveAriDraft(this.daemon.daemonUrl, this.daemon.daemonToken, {
+			programSlug: this.programSlug,
+			projectId: this.projectId,
+			draft
+		});
+		void this.refreshProject();
+		return res;
 	}
 
 	async stopDemo() {

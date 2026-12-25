@@ -1,12 +1,14 @@
-import type {
-  AriProgramQueue,
-  AriProgramReviewed,
-  AriPrograms,
-  AriProject,
-  AriProjectMakers,
-  AriProjectReadme,
-  AriProjectTimeline,
-  AriTrack,
+import {
+  ariDecisionDraftSchema,
+  type AriDecisionDraft,
+  type AriProgramQueue,
+  type AriProgramReviewed,
+  type AriPrograms,
+  type AriProject,
+  type AriProjectMakers,
+  type AriProjectReadme,
+  type AriProjectTimeline,
+  type AriTrack,
 } from "@ash/shared";
 import type { z } from "zod";
 import {
@@ -574,5 +576,95 @@ export class AriAdapter {
       data,
       route,
     );
+  }
+
+  async saveDraft(
+    program: string,
+    id: string,
+    draft: AriDecisionDraft,
+  ): Promise<{ ok: true }> {
+    const parsedDraft = ariDecisionDraftSchema.parse(draft);
+    const route = `/p/${encodeURIComponent(program)}/review/${encodeURIComponent(id)}/draft`;
+    const url = this.resolveJsonUrl(route);
+    const origin = new URL(this.baseUrl).origin;
+
+    let response: Response;
+    try {
+      response = await this.fetchImpl(url, {
+        method: "POST",
+        redirect: "manual",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          Cookie: this.cookie,
+          Origin: origin,
+          "User-Agent": this.userAgent,
+        },
+        body: JSON.stringify(parsedDraft),
+      });
+    } catch (err) {
+      throw new AriError(
+        `Network error requesting ${url}: ${err instanceof Error ? err.message : String(err)}`,
+        "ARI_NETWORK_ERROR",
+        1,
+        { cause: err },
+      );
+    }
+
+    if (response.status === 401 || response.status === 403) {
+      throw new AriAuthError(
+        `Ari rejected the session cookie (HTTP ${response.status}). Run \`ash login\` to refresh credentials.`,
+      );
+    }
+
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get("location") ?? "(unknown)";
+      if (isAuthRedirectLocation(location)) {
+        throw new AriAuthError(
+          `Ari redirected to login (${location}). Your session cookie may be expired — run \`ash login\`.`,
+        );
+      }
+      throw new AriRedirectError(location, response.status);
+    }
+
+    if (!response.ok) {
+      let bodyError: string | undefined;
+      try {
+        const errBody = (await response.json()) as { error?: unknown } | null;
+        if (errBody && typeof errBody.error === "string" && errBody.error.trim()) {
+          bodyError = errBody.error.trim();
+        }
+      } catch {
+        // Ignore non-JSON error bodies.
+      }
+      if (response.status === 409) {
+        throw new AriHttpError(
+          409,
+          url,
+          bodyError === "locked"
+            ? "Another reviewer currently holds the claim in Ari — draft could not be saved."
+            : bodyError
+              ? `Ari rejected draft (409): ${bodyError}`
+              : undefined,
+        );
+      }
+      if (response.status === 404) {
+        throw new AriHttpError(404, url, "Submission not found in Ari.");
+      }
+      throw new AriHttpError(
+        response.status,
+        url,
+        bodyError ? `Ari error (${response.status}): ${bodyError}` : undefined,
+      );
+    }
+
+    const contentType = response.headers.get("content-type") ?? "";
+    if (contentType.includes("text/html")) {
+      throw new AriAuthError(
+        `Ari returned HTML instead of JSON for ${url}. Your session cookie may be invalid or expired — run \`ash login\`.`,
+      );
+    }
+
+    return { ok: true };
   }
 }
