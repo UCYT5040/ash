@@ -323,6 +323,7 @@ export function formatDemoRecipeForAcp(recipe: DemoRecipe | null): string {
     `- kind: ${recipe.kind}`,
     ...(recipe.launchMode ? [`- launchMode: ${recipe.launchMode}`] : []),
     ...(recipe.url ? [`- url: ${recipe.url}`] : []),
+    ...(recipe.image ? [`- image: ${recipe.image}`] : []),
     ...(recipe.installCmd ? [`- installCmd: ${recipe.installCmd}`] : []),
     ...(recipe.buildCmd ? [`- buildCmd: ${recipe.buildCmd}`] : []),
     ...(recipe.startCmd ? [`- startCmd: ${recipe.startCmd}`] : []),

@@ -23,7 +23,8 @@ export const ACP_PROVIDER_SPECS: readonly AcpProviderSpec[] = [
     label: "Antigravity",
     binaries: ["agy", "antigravity"],
     acpArgs: ["acp"],
-    supportsModelList: false,
+    modelArgs: ["models"],
+    supportsModelList: true,
   },
   {
     id: "claude",
@@ -163,7 +164,7 @@ export function buildAcpLaunchArgs(
   const args: string[] = [binaryPath, ...spec.acpArgs];
 
   if (model?.trim()) {
-    if (provider === "antigravity" || provider === "grok") {
+    if (provider === "grok") {
       args.push("--model", model.trim());
     }
   }

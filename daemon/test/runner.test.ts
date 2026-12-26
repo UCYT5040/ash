@@ -5,7 +5,9 @@ import path from "node:path";
 import { DEFAULT_BINARY_IMAGE } from "../src/config/store";
 import {
   buildContainerRunArgs,
+  buildGuiContainerfile,
   createScratchCopy,
+  guiImageTag,
   selectContainerImage,
 } from "../src/runner/container";
 import { HostCommandRunner } from "../src/runner/host";
@@ -52,6 +54,112 @@ describe("runner/container", () => {
         demoUrl: "https://pypi.org/project/foo/",
       }),
     ).toBe("custom:1");
+  });
+
+  test("selectContainerImage infers runtime image from command and repo files", async () => {
+    expect(selectContainerImage({ command: "python main.py" })).toBe("python:3.12-slim");
+    expect(selectContainerImage({ command: "pip install pygame && python3 main.py" })).toBe(
+      "python:3.12-slim",
+    );
+    expect(selectContainerImage({ command: "bun run dev" })).toBe("oven/bun:latest");
+    expect(selectContainerImage({ command: "npm start" })).toBe("node:22-slim");
+    expect(selectContainerImage({ command: "cargo run" })).toBe("rust:1-slim");
+    expect(selectContainerImage({ command: "go run ." })).toBe("golang:1.24");
+
+    const pyDir = await makeTempDir();
+    await writeFile(path.join(pyDir, "main.py"), "print('hi')\n");
+    expect(selectContainerImage({ cwd: pyDir, demoUrl: "https://github.com/a/b/releases" })).toBe(
+      "python:3.12-slim",
+    );
+
+    const bunDir = await makeTempDir();
+    await writeFile(path.join(bunDir, "bun.lock"), "");
+    expect(selectContainerImage({ cwd: bunDir })).toBe("oven/bun:latest");
+
+    const nodeDir = await makeTempDir();
+    await writeFile(path.join(nodeDir, "package.json"), "{}");
+    expect(selectContainerImage({ cwd: nodeDir })).toBe("node:22-slim");
+  });
+
+  test("buildContainerRunArgs forwards Wayland/X11/DRI/audio sockets when gui is true", () => {
+    const existing = new Set([
+      "/run/user/1000/wayland-0",
+      "/tmp/.X11-unix",
+      "/home/test/.Xauthority",
+      "/dev/dri",
+      "/run/user/1000/pulse/native",
+    ]);
+    const args = buildContainerRunArgs({
+      backend: "podman",
+      containerName: "ash-gui",
+      scratchDir: "/tmp/scratch",
+      image: "python:3.12-slim",
+      command: "python3 main.py",
+      gui: true,
+      hostEnv: {
+        WAYLAND_DISPLAY: "wayland-0",
+        XDG_RUNTIME_DIR: "/run/user/1000",
+        DISPLAY: ":0",
+        XAUTHORITY: "/home/test/.Xauthority",
+      },
+      pathExists: (p) => existing.has(p),
+    });
+
+    expect(args).toContain("--security-opt=label=disable");
+    expect(args).toContain("/run/user/1000/wayland-0:/tmp/wayland-0:ro");
+    expect(args).toContain("WAYLAND_DISPLAY=wayland-0");
+    expect(args).toContain("XDG_RUNTIME_DIR=/tmp");
+    expect(args).toContain("/tmp/.X11-unix:/tmp/.X11-unix:ro");
+    expect(args).toContain("DISPLAY=:0");
+    expect(args).toContain("/home/test/.Xauthority:/tmp/.Xauthority:ro");
+    expect(args).toContain("XAUTHORITY=/tmp/.Xauthority");
+    expect(args).toContain("--device");
+    expect(args).toContain("/dev/dri");
+    expect(args).toContain("LIBGL_ALWAYS_SOFTWARE=1");
+    expect(args).toContain("/run/user/1000/pulse/native:/tmp/pulse-native:ro");
+    expect(args).toContain("PULSE_SERVER=unix:/tmp/pulse-native");
+
+    // Non-GUI runs do not get label=disable or display mounts.
+    const headlessArgs = buildContainerRunArgs({
+      backend: "podman",
+      containerName: "ash-cli",
+      scratchDir: "/tmp/scratch",
+      image: "python:3.12-slim",
+      command: "python3 -V",
+      hostEnv: { DISPLAY: ":0", WAYLAND_DISPLAY: "wayland-0", XDG_RUNTIME_DIR: "/run/user/1000" },
+      pathExists: () => true,
+    });
+    expect(headlessArgs).not.toContain("--security-opt=label=disable");
+    expect(headlessArgs).not.toContain("DISPLAY=:0");
+
+    // Missing audio sockets fall back to SDL_AUDIODRIVER=dummy.
+    const dummyAudioArgs = buildContainerRunArgs({
+      backend: "docker",
+      containerName: "ash-gui-noaudio",
+      scratchDir: "/tmp/scratch",
+      image: "python:3.12-slim",
+      command: "python3 main.py",
+      gui: true,
+      hostEnv: { DISPLAY: ":0" },
+      pathExists: (p) => p === "/tmp/.X11-unix",
+    });
+    expect(dummyAudioArgs).not.toContain("--security-opt=label=disable");
+    expect(dummyAudioArgs).toContain("SDL_AUDIODRIVER=dummy");
+  });
+
+  test("guiImageTag and buildGuiContainerfile produce deterministic derived GUI image definitions", () => {
+    const tag1 = guiImageTag("python:3.12-slim");
+    const tag2 = guiImageTag("python:3.12-slim");
+    const tagOther = guiImageTag("node:22-slim");
+    expect(tag1).toBe(tag2);
+    expect(tag1).not.toBe(tagOther);
+    expect(tag1).toMatch(/^localhost\/ash-gui:/);
+
+    const file = buildGuiContainerfile("python:3.12-slim");
+    expect(file).toContain("FROM python:3.12-slim");
+    expect(file).toContain("libwayland-client0");
+    expect(file).toContain("libx11-6");
+    expect(file).toContain("libasound2t64");
   });
 
   test("buildContainerRunArgs applies hardening flags, loopback ports, and keep-id for podman", () => {

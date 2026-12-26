@@ -5,6 +5,8 @@ import {
   DaemonLeaseSchema,
   DemoRecipeSchema,
   DemoStateSchema,
+  getAriPrefilledDeflationReason,
+  hasAriAutomaticDeflation,
   HumanReviewSchema,
   LeaseAcquireResponseSchema,
   ProjectAssignmentSchema,
@@ -182,5 +184,63 @@ describe("@ash/shared contracts", () => {
     ).toBe("heartbeat");
 
     expect(SseEventSchema.safeParse({ event: "unknown", data: {} }).success).toBe(false);
+  });
+
+  test("getAriPrefilledDeflationReason and hasAriAutomaticDeflation reflect Ari drafts and automatic cuts", () => {
+    const emptyProj = {
+      draft: null,
+      automaticCutNotes: [] as string[],
+      hours: {
+        hackatimeSeconds: 3600,
+        devlogSeconds: 0,
+        lapseSeconds: 0,
+        afterLastCommitSeconds: 0,
+        programSeconds: 0,
+        aiDiscountedSeconds: 0,
+      },
+      settlementEvidence: {
+        commits: [],
+        devlogs: [],
+        clips: [],
+        ship: { hackatimeSeconds: 3600, afterLastCommitSeconds: 0, programSeconds: 0 },
+        collaborators: [],
+        deductionsSeconds: null,
+      },
+    };
+    expect(getAriPrefilledDeflationReason(emptyProj)).toBe("");
+    expect(hasAriAutomaticDeflation(emptyProj)).toBe(false);
+
+    const autoCutProj = {
+      ...emptyProj,
+      automaticCutNotes: [
+        "30m was deflated by Fraud Squad after inspecting the fraud details. Their reason: ai typing",
+      ],
+      settlementEvidence: {
+        ...emptyProj.settlementEvidence,
+        deductionsSeconds: { cut_1: 1800 },
+      },
+    };
+    expect(getAriPrefilledDeflationReason(autoCutProj)).toBe(
+      "30m was deflated by Fraud Squad after inspecting the fraud details. Their reason: ai typing",
+    );
+    expect(hasAriAutomaticDeflation(autoCutProj)).toBe(true);
+
+    const draftOverrideProj = {
+      ...autoCutProj,
+      draft: {
+        note: "",
+        audit: "",
+        technicalFeatures: "",
+        deflationReason: '1h deflated by FS: "a bit off"',
+        adjustments: {},
+        deflateSeconds: 3600,
+        collaboratorDeflates: {},
+        collaboratorNotes: {},
+        fieldValues: {},
+        checks: [],
+        fixChecks: [],
+      },
+    };
+    expect(getAriPrefilledDeflationReason(draftOverrideProj)).toBe('1h deflated by FS: "a bit off"');
   });
 });

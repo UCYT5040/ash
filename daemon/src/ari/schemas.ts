@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type {
   AriProgramQueue,
+  AriProgramReviewed,
   AriPrograms,
   AriProject,
   AriProjectMakers,
@@ -143,6 +144,47 @@ export const rawAriProgramQueueSchema = z.object({
 export type RawAriProgramQueue = z.infer<typeof rawAriProgramQueueSchema>;
 
 export function mapAriProgramQueue(raw: RawAriProgramQueue): AriProgramQueue {
+  return raw;
+}
+
+// --- GET /p/[program]/reviewed/__data.json -----------------------------------
+
+const rawDecidedStatusSchema = z.enum(["approved", "changes", "rejected", "reverted"]);
+
+export const rawAriProgramReviewedSchema = z.object({
+  rows: z.array(
+    z.object({
+      id: z.string(),
+      title: z.string(),
+      author: z.string(),
+      authorSlackId: z.string().nullable(),
+      collaborators: z.array(rawCollaboratorSchema).optional(),
+      color: z.string(),
+      approvedSeconds: z.number(),
+      status: rawDecidedStatusSchema,
+      track: rawTrackSchema,
+      thumb: z.string().nullable(),
+      reviewerName: z.string(),
+      reviewerColor: z.string(),
+      reviewerSlackId: z.string().nullable(),
+      when: z.string(),
+    }),
+  ),
+  total: z.number(),
+  page: z.number(),
+  track: rawTrackSchema.nullable(),
+  decisions: z.array(rawDecidedStatusSchema),
+  tallies: z.array(
+    z.object({
+      status: rawDecidedStatusSchema,
+      count: z.number(),
+    }),
+  ),
+  bothTracks: z.boolean(),
+});
+export type RawAriProgramReviewed = z.infer<typeof rawAriProgramReviewedSchema>;
+
+export function mapAriProgramReviewed(raw: RawAriProgramReviewed): AriProgramReviewed {
   return raw;
 }
 

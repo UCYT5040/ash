@@ -60,6 +60,9 @@ describe("checks/repo", () => {
     expect(await repo.hasFile("README.md")).toBe(true);
     expect(await repo.hasFile("missing.txt")).toBe(false);
     expect(await repo.readFile("README.md")).toBe("# Hello Ash\n");
+    const firstList = await repo.listFiles();
+    expect(firstList).toEqual(["README.md"]);
+    firstList.push("mutated.ts");
     expect(await repo.listFiles()).toEqual(["README.md"]);
 
     await expect(repo.hasFile("../outside")).rejects.toThrow(RepoError);

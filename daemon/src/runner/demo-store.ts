@@ -54,7 +54,7 @@ const SCHEMA_SQL = `
 function ensureColumn(db: Database, column: string, definition: string): void {
   const info = db.query<{ name: string }, []>("PRAGMA table_info(demos)").all();
   if (!info.some((col) => col.name === column)) {
-    db.exec(`ALTER TABLE demos ADD COLUMN ${column} ${definition}`);
+    db.run(`ALTER TABLE demos ADD COLUMN ${column} ${definition}`);
   }
 }
 
@@ -92,9 +92,9 @@ export class SqliteDemoStore implements DemoStore {
       mkdirSync(path.dirname(dbPath), { recursive: true });
     }
     this.db = new Database(dbPath, { create: true });
-    this.db.exec("PRAGMA journal_mode = WAL;");
-    this.db.exec("PRAGMA busy_timeout = 5000;");
-    this.db.exec(SCHEMA_SQL);
+    this.db.run("PRAGMA journal_mode = WAL;");
+    this.db.run("PRAGMA busy_timeout = 5000;");
+    this.db.run(SCHEMA_SQL);
     ensureColumn(this.db, "profile_dir", "TEXT");
     ensureColumn(this.db, "cdp_port", "INTEGER");
     ensureColumn(this.db, "bottle_name", "TEXT");

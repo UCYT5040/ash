@@ -11,6 +11,7 @@ export interface ExecRequest {
   signal?: AbortSignal;
   image?: string;
   demoUrl?: string;
+  gui?: boolean;
 }
 
 export interface ExecResult {

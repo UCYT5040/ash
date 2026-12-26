@@ -103,7 +103,7 @@ export function registerLoginCommands(
 
       const rawCookie = shouldReadStdin
         ? await readStdinAll()
-        : await promptHidden("Ari session cookie (input hidden): ");
+        : await promptHidden("Ari session cookie (ari_session=<value>, input hidden): ");
 
       const cookie = normalizeCookie(rawCookie);
       const baseUrl = await ctx.getBaseUrl();

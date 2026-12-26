@@ -732,3 +732,33 @@ export const ariProjectDraftSchema = z.union([
   ariApiErrorSchema,
 ]);
 export type AriProjectDraft = z.infer<typeof ariProjectDraftSchema>;
+
+/**
+ * Returns Ari's prefilled deflation reason (draft reason first, otherwise joined
+ * automatic cut notes from Fraud Squad or automatic 1/3 AI-coding discounting).
+ */
+export function getAriPrefilledDeflationReason(
+  project: Pick<AriProject, "draft" | "automaticCutNotes">,
+): string {
+  const draftReason = project.draft?.deflationReason?.trim();
+  if (draftReason) return draftReason;
+  if (project.automaticCutNotes.length > 0) {
+    return project.automaticCutNotes
+      .map((n) => n.trim())
+      .filter(Boolean)
+      .join("\n");
+  }
+  return "";
+}
+
+/**
+ * True when Ari has already applied automatic deflation (AI-coding 1/3 discount
+ * or Fraud Squad deduction / automatic cut notes).
+ */
+export function hasAriAutomaticDeflation(
+  project: Pick<AriProject, "automaticCutNotes" | "hours" | "settlementEvidence">,
+): boolean {
+  if (project.automaticCutNotes.length > 0) return true;
+  if (project.hours.aiDiscountedSeconds > 0) return true;
+  return Object.values(project.settlementEvidence?.deductionsSeconds ?? {}).some((s) => s > 0);
+}

@@ -1,6 +1,7 @@
 import type { CheckTier } from "@ash/shared";
 import { acpChecks } from "./acp/specs";
 import { ariFlagsCheck } from "./static/ari-flags";
+import { blockCodingCheck } from "./static/block-coding";
 import { commitFrequencyCheck } from "./static/commit-frequency";
 import { committedExecutablesCheck } from "./static/committed-executables";
 import { demoHostCheck } from "./static/demo-host";
@@ -34,6 +35,7 @@ export const staticChecks: readonly CheckDefinition[] = [
   repoForkCheck,
   committedExecutablesCheck,
   otherContributorsCheck,
+  blockCodingCheck,
   screenshotShowsProgramCheck,
 ];
 

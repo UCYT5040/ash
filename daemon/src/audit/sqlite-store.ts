@@ -72,9 +72,9 @@ export class SqliteAuditStore implements AuditStore {
       mkdirSync(path.dirname(dbPath), { recursive: true });
     }
     this.db = new Database(dbPath, { create: true });
-    this.db.exec("PRAGMA journal_mode = WAL;");
-    this.db.exec("PRAGMA busy_timeout = 5000;");
-    this.db.exec(SCHEMA_SQL);
+    this.db.run("PRAGMA journal_mode = WAL;");
+    this.db.run("PRAGMA busy_timeout = 5000;");
+    this.db.run(SCHEMA_SQL);
   }
 
   getByFingerprint(fingerprint: string): AuditRecord | null {
@@ -181,6 +181,18 @@ export class SqliteAuditStore implements AuditStore {
     this.db
       .query("UPDATE audits SET synced_at = ? WHERE fingerprint = ?")
       .run(syncedAt, fingerprint);
+  }
+
+  deleteForProject(programSlug: string, projectId: string): number {
+    const res = this.db
+      .query("DELETE FROM audits WHERE program_slug = ? AND project_id = ?")
+      .run(programSlug, projectId);
+    return res.changes;
+  }
+
+  clearAll(): number {
+    const res = this.db.query("DELETE FROM audits").run();
+    return res.changes;
   }
 
   close(): void {

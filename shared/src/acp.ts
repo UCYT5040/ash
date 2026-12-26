@@ -31,6 +31,9 @@ const recommendationFieldValueSchema = z.union([
   z.array(z.string()),
 ]);
 
+export const recommendationSourceSchema = z.enum(["acp", "deterministic"]);
+export type RecommendationSource = z.infer<typeof recommendationSourceSchema>;
+
 // Immutable ACP output aligned with Ari's review form fields.
 export const RecommendationSchema = z.object({
   recommendationId: z.string().min(1),
@@ -38,6 +41,7 @@ export const RecommendationSchema = z.object({
   programSlug: z.string().min(1),
   commitSha: z.string().min(1),
   sessionId: z.string().min(1),
+  source: recommendationSourceSchema.optional(),
   createdAt: z.string().datetime(),
   decision: recommendationDecisionSchema,
   confidence: z.number().min(0).max(1).optional(),
@@ -132,3 +136,10 @@ export const TranscriptEntrySchema = z.object({
   metadata: z.record(z.unknown()).optional(),
 });
 export type TranscriptEntry = z.infer<typeof TranscriptEntrySchema>;
+
+export const AcpAvailableCommandSchema = z.object({
+  name: z.string().min(1),
+  description: z.string(),
+  input: z.object({ hint: z.string().optional() }).optional(),
+});
+export type AcpAvailableCommand = z.infer<typeof AcpAvailableCommandSchema>;

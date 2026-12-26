@@ -1,4 +1,5 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
 import { cp, mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { getCacheDir } from "../config/paths";
@@ -21,11 +22,133 @@ import {
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 256 * 1024;
+const GUI_IMAGE_LAYER_VERSION = "v1";
+
+export function guiImageTag(baseImage: string): string {
+  const hash = createHash("sha256")
+    .update(`${GUI_IMAGE_LAYER_VERSION}:${baseImage}`)
+    .digest("hex")
+    .slice(0, 12);
+  const safe = baseImage
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  return `localhost/ash-gui:${safe || "base"}-${hash}`;
+}
+
+export function buildGuiContainerfile(baseImage: string): string {
+  return [
+    `FROM ${baseImage}`,
+    "RUN if command -v apt-get >/dev/null 2>&1; then \\",
+    "      export DEBIAN_FRONTEND=noninteractive; \\",
+    "      apt-get update && \\",
+    "      (apt-get install -y --no-install-recommends \\",
+    "        libwayland-client0 libwayland-cursor0 libwayland-egl1 libxkbcommon0 \\",
+    "        libx11-6 libxext6 libxcursor1 libxrandr2 libxi6 libxfixes3 libxss1 \\",
+    "        libgl1 libglib2.0-0 libpulse0 libasound2t64 \\",
+    "       || apt-get install -y --no-install-recommends \\",
+    "        libwayland-client0 libwayland-cursor0 libwayland-egl1 libxkbcommon0 \\",
+    "        libx11-6 libxext6 libxcursor1 libxrandr2 libxi6 libxfixes3 libxss1 \\",
+    "        libgl1 libglib2.0-0 libpulse0 libasound2) && \\",
+    "      rm -rf /var/lib/apt/lists/*; \\",
+    "    fi",
+    "",
+  ].join("\n");
+}
+
+async function ensureGuiImage(
+  backend: "podman" | "docker",
+  binary: string,
+  baseImage: string,
+): Promise<string> {
+  if (baseImage.startsWith("localhost/ash-gui:")) {
+    return baseImage;
+  }
+  const tag = guiImageTag(baseImage);
+  try {
+    const checkArgs =
+      backend === "podman" ? ["image", "exists", tag] : ["image", "inspect", tag];
+    const checkProc = Bun.spawn([binary, ...checkArgs], {
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    if ((await checkProc.exited) === 0) {
+      return tag;
+    }
+
+    const containerfile = buildGuiContainerfile(baseImage);
+    const buildProc = Bun.spawn([binary, "build", "-t", tag, "-"], {
+      stdin: new Blob([containerfile]),
+      stdout: "ignore",
+      stderr: "pipe",
+    });
+    const code = await buildProc.exited;
+    if (code === 0) {
+      return tag;
+    }
+  } catch {
+    // Fall back to the original base image if building the GUI layer fails.
+  }
+  return baseImage;
+}
+
+function inferImageFromCommand(command?: string): string | null {
+  if (!command?.trim()) return null;
+  const trimmed = command.trim();
+  if (/(?:^|[;&|]\s*)(?:python3?|pip3?|pytest|uv|poetry)\b/i.test(trimmed)) {
+    return "python:3.12-slim";
+  }
+  if (/(?:^|[;&|]\s*)bunx?\b/i.test(trimmed)) {
+    return "oven/bun:latest";
+  }
+  if (/(?:^|[;&|]\s*)(?:node|npm|npx|pnpm|yarn|tsx|ts-node)\b/i.test(trimmed)) {
+    return "node:22-slim";
+  }
+  if (/(?:^|[;&|]\s*)(?:cargo|rustc)\b/i.test(trimmed)) {
+    return "rust:1-slim";
+  }
+  if (/(?:^|[;&|]\s*)go\s+/i.test(trimmed)) {
+    return "golang:1.24";
+  }
+  return null;
+}
+
+function inferImageFromDir(dir?: string): string | null {
+  if (!dir?.trim()) return null;
+  const has = (name: string) => existsSync(path.join(dir, name));
+  if (has("bun.lock") || has("bun.lockb") || has("bunfig.toml")) {
+    return "oven/bun:latest";
+  }
+  if (has("package.json")) {
+    return "node:22-slim";
+  }
+  if (
+    has("requirements.txt") ||
+    has("pyproject.toml") ||
+    has("setup.py") ||
+    has("Pipfile") ||
+    has("main.py") ||
+    has("app.py")
+  ) {
+    return "python:3.12-slim";
+  }
+  if (has("Cargo.toml")) {
+    return "rust:1-slim";
+  }
+  if (has("go.mod")) {
+    return "golang:1.24";
+  }
+  return null;
+}
 
 export function selectContainerImage(options: {
   explicitImage?: string;
   configDefaultImage?: string;
   demoUrl?: string;
+  command?: string;
+  cwd?: string;
 }): string {
   if (options.explicitImage?.trim()) {
     return options.explicitImage.trim();
@@ -49,9 +172,13 @@ export function selectContainerImage(options: {
         return "golang:1.24";
       }
     } catch {
-      // Ignore invalid demoUrl and fall back to default binary image.
+      // Ignore invalid demoUrl and fall back to command/repo detection.
     }
   }
+  const fromCmd = inferImageFromCommand(options.command);
+  if (fromCmd) return fromCmd;
+  const fromDir = inferImageFromDir(options.cwd);
+  if (fromDir) return fromDir;
   return DEFAULT_BINARY_IMAGE;
 }
 
@@ -76,6 +203,9 @@ export interface BuildContainerRunArgsOptions {
   image: string;
   command: string | readonly string[];
   interactive?: boolean;
+  gui?: boolean;
+  hostEnv?: Record<string, string | undefined>;
+  pathExists?: (p: string) => boolean;
   network?: "none" | "bridge";
   ports?: readonly number[];
   env?: Record<string, string>;
@@ -107,6 +237,56 @@ export function buildContainerRunArgs(options: BuildContainerRunArgsOptions): st
 
   if (options.backend === "podman") {
     args.push("--userns=keep-id");
+  }
+
+  if (options.gui) {
+    const hostEnv = options.hostEnv ?? process.env;
+    const pathExists = options.pathExists ?? existsSync;
+    if (options.backend === "podman") {
+      // Allow SELinux-enforcing hosts (e.g. Fedora) to access mounted display/GPU sockets.
+      args.push("--security-opt=label=disable");
+    }
+
+    const waylandDisplay = hostEnv.WAYLAND_DISPLAY?.trim();
+    const xdgRuntimeDir = hostEnv.XDG_RUNTIME_DIR?.trim();
+    if (waylandDisplay && xdgRuntimeDir) {
+      const waylandSocket = path.join(xdgRuntimeDir, waylandDisplay);
+      if (pathExists(waylandSocket)) {
+        args.push("-v", `${waylandSocket}:/tmp/${waylandDisplay}:ro`);
+        args.push("-e", `WAYLAND_DISPLAY=${waylandDisplay}`);
+        args.push("-e", "XDG_RUNTIME_DIR=/tmp");
+      }
+    }
+
+    const display = hostEnv.DISPLAY?.trim();
+    if (display && pathExists("/tmp/.X11-unix")) {
+      args.push("-v", "/tmp/.X11-unix:/tmp/.X11-unix:ro");
+      args.push("-e", `DISPLAY=${display}`);
+      const xauth = hostEnv.XAUTHORITY?.trim();
+      if (xauth && pathExists(xauth)) {
+        args.push("-v", `${xauth}:/tmp/.Xauthority:ro`);
+        args.push("-e", "XAUTHORITY=/tmp/.Xauthority");
+      }
+    }
+
+    if (pathExists("/dev/dri")) {
+      args.push("--device", "/dev/dri");
+    }
+    // Avoid Mesa DRI3/nouveau deadlocks in rootless containers (e.g. pygame.display.set_mode).
+    if (!options.env?.LIBGL_ALWAYS_SOFTWARE) {
+      args.push("-e", "LIBGL_ALWAYS_SOFTWARE=1");
+    }
+
+    const pulseSocket = xdgRuntimeDir ? path.join(xdgRuntimeDir, "pulse", "native") : "";
+    if (pulseSocket && pathExists(pulseSocket)) {
+      args.push("-v", `${pulseSocket}:/tmp/pulse-native:ro`);
+      args.push("-e", "PULSE_SERVER=unix:/tmp/pulse-native");
+    } else if (pathExists("/mnt/wslg/PulseServer")) {
+      args.push("-v", "/mnt/wslg/PulseServer:/mnt/wslg/PulseServer:ro");
+      args.push("-e", "PULSE_SERVER=unix:/mnt/wslg/PulseServer");
+    } else {
+      args.push("-e", "SDL_AUDIODRIVER=dummy");
+    }
   }
 
   if (options.ports) {
@@ -207,6 +387,8 @@ export class ContainerCommandRunner implements CommandRunner {
       explicitImage: request.image,
       configDefaultImage: this.defaultImage,
       demoUrl: request.demoUrl,
+      command: commandToShellString(request.command),
+      cwd: request.cwd,
     });
     const maxBytes = request.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
     const timeoutMs = request.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -298,11 +480,16 @@ export class ContainerCommandRunner implements CommandRunner {
   async buildInteractiveCommand(request: ExecRequest): Promise<InteractiveCommand> {
     const scratchDir = await createScratchCopy(request.cwd, this.scratchRoot);
     const containerName = this.generateContainerName();
-    const image = selectContainerImage({
+    const baseImage = selectContainerImage({
       explicitImage: request.image,
       configDefaultImage: this.defaultImage,
       demoUrl: request.demoUrl,
+      command: commandToShellString(request.command),
+      cwd: request.cwd,
     });
+    const image = request.gui
+      ? await ensureGuiImage(this.backend, this.binary, baseImage)
+      : baseImage;
     const args = buildContainerRunArgs({
       backend: this.backend,
       containerName,
@@ -310,6 +497,7 @@ export class ContainerCommandRunner implements CommandRunner {
       image,
       command: request.command,
       interactive: true,
+      gui: request.gui,
       network: request.network,
       ports: request.ports,
       env: request.env,

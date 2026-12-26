@@ -56,6 +56,7 @@ export const DemoRecipeSchema = z.object({
   launchMode: demoLaunchModeSchema.optional(),
   url: z.string().url().optional(),
   cwd: z.string().optional(),
+  image: z.string().min(1).optional(),
   installCmd: z.string().optional(),
   buildCmd: z.string().optional(),
   startCmd: z.string().optional(),

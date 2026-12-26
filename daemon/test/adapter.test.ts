@@ -187,4 +187,72 @@ describe("ari/adapter", () => {
     });
     await expect(adapter.fetchRawData("/")).rejects.toBeInstanceOf(AriHttpError);
   });
+
+  test("saveDraft posts draft payload with Cookie and Origin and handles 409/401", async () => {
+    let capturedUrl = "";
+    let capturedMethod = "";
+    let capturedOrigin = "";
+    let capturedCookie = "";
+    let capturedContentType = "";
+    let capturedBody: unknown = null;
+
+    const draft = {
+      note: "Great work!",
+      audit: "Tested locally on Linux, all hours approved.",
+      technicalFeatures: "TypeScript CLI with SQLite.",
+      deflationReason: "",
+      adjustments: {},
+      deflateSeconds: null,
+      collaboratorDeflates: {},
+      collaboratorNotes: {},
+      fieldValues: {},
+      checks: [true, false],
+      fixChecks: [],
+    };
+
+    const okAdapter = new AriAdapter({
+      baseUrl: "https://ari.hackclub.com",
+      cookie: "ari_session=valid",
+      fetch: mockFetch(async (url, init) => {
+        capturedUrl = url;
+        capturedMethod = init?.method ?? "";
+        const headers = new Headers(init?.headers);
+        capturedOrigin = headers.get("origin") ?? "";
+        capturedCookie = headers.get("cookie") ?? "";
+        capturedContentType = headers.get("content-type") ?? "";
+        capturedBody = JSON.parse(String(init?.body ?? "null"));
+        return Response.json({ ok: true });
+      }),
+    });
+
+    expect(await okAdapter.saveDraft("prog1", "sub1", draft)).toEqual({ ok: true });
+    expect(capturedUrl).toBe("https://ari.hackclub.com/p/prog1/review/sub1/draft");
+    expect(capturedMethod).toBe("POST");
+    expect(capturedOrigin).toBe("https://ari.hackclub.com");
+    expect(capturedCookie).toBe("ari_session=valid");
+    expect(capturedContentType).toBe("application/json");
+    expect(capturedBody).toEqual(draft);
+
+    const lockedAdapter = new AriAdapter({
+      baseUrl: "https://ari.hackclub.com",
+      cookie: "ari_session=valid",
+      fetch: mockFetch(() => Response.json({ error: "locked" }, { status: 409 })),
+    });
+    let lockedErr: unknown = null;
+    try {
+      await lockedAdapter.saveDraft("prog1", "sub1", draft);
+    } catch (err) {
+      lockedErr = err;
+    }
+    expect(lockedErr).toBeInstanceOf(AriHttpError);
+    expect((lockedErr as AriHttpError).status).toBe(409);
+    expect((lockedErr as AriHttpError).message).toContain("Another reviewer currently holds the claim");
+
+    const authAdapter = new AriAdapter({
+      baseUrl: "https://ari.hackclub.com",
+      cookie: "ari_session=expired",
+      fetch: mockFetch(() => new Response("unauthorized", { status: 401 })),
+    });
+    await expect(authAdapter.saveDraft("prog1", "sub1", draft)).rejects.toBeInstanceOf(AriAuthError);
+  });
 });
