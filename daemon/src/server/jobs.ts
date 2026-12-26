@@ -297,6 +297,7 @@ export class DaemonJobManager {
     programSlug: string;
     projectId: string;
     noCache?: boolean;
+    source?: DaemonJobSource;
   }): DaemonJob {
     const key = this.jobKey(opts.programSlug, opts.projectId);
     const activeId = this.inFlightKeys.get(key);
@@ -308,7 +309,7 @@ export class DaemonJobManager {
     const job = this.recordJob({
       id: randomUUID(),
       kind: "check",
-      source: "manual",
+      source: opts.source ?? "manual",
       programSlug: opts.programSlug,
       projectId: opts.projectId,
       status: "running",
@@ -1100,7 +1101,8 @@ export class DaemonJobManager {
       if (daemonCfg.backgroundTriageConcurrency <= 0 || daemonCfg.enrolledPrograms.length === 0) {
         return;
       }
-      if (!resolveAcpConfig(config)) {
+      const mode = daemonCfg.backgroundMode;
+      if (mode === "triage" && !resolveAcpConfig(config)) {
         return;
       }
       const ariCred = await loadAriCookie(this.credentialOptions);
@@ -1117,7 +1119,8 @@ export class DaemonJobManager {
         cookie: ariCred.value,
       });
 
-      const acpStore = createSqliteAcpStore();
+      const acpStore = mode === "triage" ? createSqliteAcpStore() : null;
+      const auditStore = mode === "checks" ? createSqliteAuditStore() : null;
       let started = 0;
       try {
         for (const programSlug of daemonCfg.enrolledPrograms) {
@@ -1133,18 +1136,27 @@ export class DaemonJobManager {
             const lastSkip = this.skippedAt.get(key);
             if (lastSkip && Date.now() - lastSkip < this.skipCooldownMs) continue;
 
-            if (acpStore.getLatestRecommendation(programSlug, row.id)) continue;
-
-            this.startTriageJob({
-              programSlug,
-              projectId: row.id,
-              source: "background",
-            });
+            if (mode === "checks") {
+              if (auditStore?.getLatest(programSlug, row.id)) continue;
+              this.startCheckJob({
+                programSlug,
+                projectId: row.id,
+                source: "background",
+              });
+            } else {
+              if (acpStore?.getLatestRecommendation(programSlug, row.id)) continue;
+              this.startTriageJob({
+                programSlug,
+                projectId: row.id,
+                source: "background",
+              });
+            }
             started += 1;
           }
         }
       } finally {
-        acpStore.close();
+        acpStore?.close();
+        auditStore?.close();
       }
     } finally {
       this.polling = false;

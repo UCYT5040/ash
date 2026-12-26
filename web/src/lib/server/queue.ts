@@ -42,6 +42,9 @@ export interface CoordinatorQueueItem {
 		passCount: number;
 		warnCount: number;
 		failCount: number;
+		blockerFailCount: number;
+		errorCount: number;
+		failedBlockerIds: string[];
 	} | null;
 	recommendation: {
 		recommendationId: string;
@@ -175,9 +178,12 @@ export function loadQueueServerData(
 		let passCount = 0;
 		let warnCount = 0;
 		let failCount = 0;
+		let blockerFailCount = 0;
+		let errorCount = 0;
+		const failedBlockerIds: string[] = [];
 		try {
 			const bundle = JSON.parse(row.bundleJson) as {
-				checks?: Array<{ status?: string }>;
+				checks?: Array<{ checkId?: string; status?: string; severity?: string }>;
 				project?: { title?: string; author?: string; evidenceSeconds?: number };
 			};
 			if (bundle.project?.title && !item.title) item.title = bundle.project.title;
@@ -188,7 +194,15 @@ export function loadQueueServerData(
 			for (const c of bundle.checks ?? []) {
 				if (c.status === 'pass') passCount += 1;
 				else if (c.status === 'warn') warnCount += 1;
-				else if (c.status === 'fail') failCount += 1;
+				else if (c.status === 'fail') {
+					failCount += 1;
+					if (c.severity === 'blocker') {
+						blockerFailCount += 1;
+						if (c.checkId) failedBlockerIds.push(c.checkId);
+					}
+				} else if (c.status === 'error') {
+					errorCount += 1;
+				}
 			}
 		} catch {
 			// ignore malformed JSON
@@ -198,7 +212,10 @@ export function loadQueueServerData(
 			auditedBy: row.auditedBy,
 			passCount,
 			warnCount,
-			failCount
+			failCount,
+			blockerFailCount,
+			errorCount,
+			failedBlockerIds
 		};
 	}
 

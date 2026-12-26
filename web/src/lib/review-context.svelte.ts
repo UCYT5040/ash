@@ -6,6 +6,7 @@ import type {
 	AuditBundle,
 	DemoRecipe,
 	DemoState,
+	HumanReview,
 	Recommendation
 } from '@ash/shared';
 import { getContext, setContext } from 'svelte';
@@ -58,6 +59,7 @@ export class ReviewState {
 	readme = $state<AriProjectReadme | null>(null);
 	localAudit = $state<AuditBundle | null>(null);
 	localRecommendation = $state<Recommendation | null>(null);
+	localHumanReview = $state<HumanReview | null>(null);
 	localDemoRecipe = $state<DemoRecipe | null>(null);
 	acpChecks = $state<AcpCheckResultRecord[]>([]);
 	acpSessions = $state<AcpSessionWithEntries[]>([]);
@@ -91,6 +93,9 @@ export class ReviewState {
 	}
 
 	async connectAndLoad(links: UserDaemonLink[], programSlug: string, projectId: string) {
+		if (this.programSlug !== programSlug || this.projectId !== projectId) {
+			this.localHumanReview = null;
+		}
 		this.savedLinks = links;
 		this.programSlug = programSlug;
 		this.projectId = projectId;

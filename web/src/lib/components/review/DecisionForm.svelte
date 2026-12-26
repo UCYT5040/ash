@@ -24,7 +24,7 @@
 		AlertTriangle
 	} from '@lucide/svelte';
 	import { enhance } from '$app/forms';
-	import { goto, invalidateAll } from '$app/navigation';
+	import { beforeNavigate, goto, invalidateAll } from '$app/navigation';
 	import OptionCard from '#lib/components/OptionCard.svelte';
 	import StageCard from '#lib/components/daemon/StageCard.svelte';
 	import { isAriProjectDecided, isReviewSentForLatest } from '#lib/queue';
@@ -35,7 +35,12 @@
 		recommendation: Recommendation | null;
 		humanReview: HumanReview | null;
 		ariUrl: string;
+		programSlug?: string;
+		projectId?: string;
+		reviewerId?: string;
+		saveActionUrl?: string;
 		daemonConnected?: boolean;
+		onDraftSaved?: (saved: HumanReview) => void;
 		onSendToAri?: (draft: AriDecisionDraft) => Promise<{ ok: true; ariUrl: string }>;
 	}
 
@@ -44,7 +49,12 @@
 		recommendation,
 		humanReview,
 		ariUrl,
+		programSlug = '',
+		projectId = '',
+		reviewerId = '',
+		saveActionUrl = '?/saveDraft',
 		daemonConnected = false,
+		onDraftSaved,
 		onSendToAri
 	}: Props = $props();
 
@@ -144,7 +154,7 @@
 	let note = $state(pickInitialNote());
 	let audit = $state(pickInitialAudit());
 	let technicalFeatures = $state(pickInitialFeatures());
-	let deflateHours = $state(pickInitialDeflateHours());
+	let deflateHours = $state<string | number | null>(pickInitialDeflateHours());
 	let initialDeflateSeconds = $state<number | null>(pickInitialDeflateSecondsRaw());
 	let deflateTouched = $state(false);
 	let deflationReason = $state(pickInitialDeflationReason());
@@ -203,15 +213,22 @@
 		}
 	});
 
+	function parseDeflateHours(val: string | number | null | undefined): number | null {
+		if (val === null || val === undefined) return null;
+		if (typeof val === 'number') return Number.isFinite(val) && val >= 0 ? val : null;
+		const trimmed = String(val).trim();
+		if (!trimmed) return null;
+		const parsed = Number.parseFloat(trimmed);
+		return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+	}
+
 	const deflateSecondsValue = $derived.by(() => {
 		if (!deflateTouched) {
 			return initialDeflateSeconds !== null ? String(initialDeflateSeconds) : '';
 		}
-		const trimmed = deflateHours.trim();
-		if (!trimmed) return '';
-		const parsed = Number.parseFloat(trimmed);
-		if (!Number.isFinite(parsed) || parsed < 0) return '';
-		return String(Math.round(parsed * 3600));
+		const hours = parseDeflateHours(deflateHours);
+		if (hours === null) return '';
+		return String(Math.round(hours * 3600));
 	});
 
 	function resetToAcp() {
@@ -250,7 +267,7 @@
 
 	const deflationReasonRequired = $derived(
 		decision === 'approved' &&
-			((Number.parseFloat(deflateHours) || 0) > 0 ||
+			((parseDeflateHours(deflateHours) ?? 0) > 0 ||
 				Boolean(project && hasAriAutomaticDeflation(project)))
 	);
 
@@ -261,6 +278,106 @@
 		checklistState = next;
 		dirty = true;
 	}
+
+	function buildDraftParams(): URLSearchParams {
+		const params = new URLSearchParams();
+		params.set('decision', decision);
+		params.set('note', note);
+		params.set('audit', audit);
+		params.set('technicalFeatures', technicalFeatures);
+		params.set('deflateSeconds', deflateSecondsValue);
+		params.set('deflationReason', deflationReason);
+		params.set('checksJson', JSON.stringify(checklistState));
+		params.set('projectTitle', project?.ship.title ?? '');
+		if (recommendation?.recommendationId) {
+			params.set('recommendationId', recommendation.recommendationId);
+		}
+		return params;
+	}
+
+	function buildOptimisticHumanReview(): HumanReview {
+		const parsedDeflate =
+			deflateSecondsValue !== '' ? Number.parseInt(deflateSecondsValue, 10) : null;
+		const deflateSeconds =
+			parsedDeflate !== null && Number.isFinite(parsedDeflate) && parsedDeflate >= 0
+				? parsedDeflate
+				: null;
+
+		let status: HumanReview['status'] = 'edited';
+		if (recommendation) {
+			if (recommendation.decision !== decision) {
+				status = 'overridden';
+			} else if (
+				note === recommendation.draftNote &&
+				audit === (recommendation.internalNote ?? '') &&
+				technicalFeatures === (recommendation.technicalFeatures ?? '') &&
+				deflateSeconds === (recommendation.deflateSeconds ?? null) &&
+				deflationReason === (recommendation.deflationReason ?? '')
+			) {
+				status = 'accepted';
+			}
+		}
+
+		return {
+			recommendationId:
+				recommendation?.recommendationId ??
+				humanReview?.recommendationId ??
+				`manual-${programSlug}-${projectId}`,
+			projectId: projectId || humanReview?.projectId || '',
+			programSlug: programSlug || humanReview?.programSlug || '',
+			reviewerId: reviewerId || humanReview?.reviewerId || '',
+			status,
+			updatedAt: new Date().toISOString(),
+			finalDecision: decision,
+			editedDraft: {
+				note,
+				audit,
+				technicalFeatures,
+				deflateSeconds,
+				deflationReason,
+				checks: [...checklistState]
+			}
+		};
+	}
+
+	function saveDraftInBackground() {
+		const params = buildDraftParams();
+		const optimistic = buildOptimisticHumanReview();
+		onDraftSaved?.(optimistic);
+		dirty = false;
+		hasUnappliedUpdate = false;
+
+		void fetch(saveActionUrl, {
+			method: 'POST',
+			body: params,
+			keepalive: true,
+			headers: {
+				accept: 'application/json',
+				'x-sveltekit-action': 'true'
+			}
+		})
+			.then((res) => {
+				if (!res.ok) {
+					toaster.error({
+						title: 'Could not auto-save draft',
+						description: 'Your changes are kept locally — return to Decision to save.'
+					});
+					return;
+				}
+				void invalidateAll();
+			})
+			.catch(() => {
+				toaster.error({
+					title: 'Could not auto-save draft',
+					description: 'Your changes are kept locally — return to Decision to save.'
+				});
+			});
+	}
+
+	beforeNavigate(() => {
+		if (!dirty || saving || sendingToAri || markingSubmitted) return;
+		saveDraftInBackground();
+	});
 
 	async function sendToAri() {
 		if (!onSendToAri || !daemonConnected || sendingToAri || saving) return;
@@ -512,6 +629,8 @@
 				if (result.type === 'success') {
 					dirty = false;
 					hasUnappliedUpdate = false;
+					const saved = (result.data as { review?: HumanReview } | undefined)?.review;
+					if (saved) onDraftSaved?.(saved);
 					saveMessage = 'Draft saved in ASH.';
 					toaster.success({
 						title: 'Draft saved',

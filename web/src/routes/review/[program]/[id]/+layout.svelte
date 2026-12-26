@@ -35,6 +35,13 @@
 	const effectiveRec = $derived(
 		review.localRecommendation ?? data.snapshot.latestRecommendation ?? null
 	);
+	const effectiveHumanReview = $derived.by(() => {
+		const local = review.localHumanReview;
+		const server = data.snapshot.latestHumanReview;
+		if (!local) return server;
+		if (!server) return local;
+		return local.updatedAt >= server.updatedAt ? local : server;
+	});
 	const claim = $derived(data.snapshot.assignment.reviewerClaim);
 	const claimedByMe = $derived(claim?.reviewerId === data.reviewerId);
 	const lease = $derived(data.snapshot.assignment.daemonLease);
@@ -76,7 +83,7 @@
 			audit: effectiveAudit,
 			acpChecks: review.acpChecks,
 			recommendation: effectiveRec,
-			humanReview: data.snapshot.latestHumanReview
+			humanReview: effectiveHumanReview
 		}).length + (data.feedback.overallComment.trim() ? 1 : 0)
 	);
 
@@ -114,7 +121,7 @@
 			href: `${basePath}/decision`,
 			icon: CheckSquare,
 			badge: null,
-			dot: effectiveRec || data.snapshot.latestHumanReview ? 'bg-primary-500' : null
+			dot: effectiveRec || effectiveHumanReview ? 'bg-primary-500' : null
 		},
 		{
 			label: 'ACP',

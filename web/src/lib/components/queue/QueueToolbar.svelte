@@ -122,6 +122,9 @@
 				onFacetChange((e.currentTarget as HTMLSelectElement).value as QueueFacetFilter)}
 		>
 			<option value="all">All tracks & statuses</option>
+			<option value="blocker-fail">Static blocker fail</option>
+			<option value="static-fail">Any static fail</option>
+			<option value="checked-only">Checked (no recommendation)</option>
 			<option value="software">Software</option>
 			<option value="hardware">Hardware</option>
 			<option value="priority">Priority only</option>

@@ -16,6 +16,13 @@
 	const effectiveRec = $derived(
 		review.localRecommendation ?? data.snapshot.latestRecommendation ?? null
 	);
+	const effectiveHumanReview = $derived.by(() => {
+		const local = review.localHumanReview;
+		const server = data.snapshot.latestHumanReview;
+		if (!local) return server;
+		if (!server) return local;
+		return local.updatedAt >= server.updatedAt ? local : server;
+	});
 	const lease = $derived(data.snapshot.assignment.daemonLease);
 	const claim = $derived(data.snapshot.assignment.reviewerClaim);
 	const sessionOwnerId = $derived(
@@ -148,9 +155,16 @@
 	<DecisionForm
 		project={review.project}
 		recommendation={effectiveRec}
-		humanReview={data.snapshot.latestHumanReview}
+		humanReview={effectiveHumanReview}
 		ariUrl={review.ariUrl}
+		programSlug={data.programSlug}
+		projectId={data.projectId}
+		reviewerId={data.reviewerId}
+		saveActionUrl={`${basePath}/decision?/saveDraft`}
 		daemonConnected={Boolean(review.daemon)}
+		onDraftSaved={(saved) => {
+			review.localHumanReview = saved;
+		}}
 		onSendToAri={(draft) => review.saveDraftToAri(draft)}
 	/>
 </div>

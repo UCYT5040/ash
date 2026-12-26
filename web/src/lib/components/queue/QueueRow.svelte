@@ -1,5 +1,6 @@
 <script lang="ts">
 	import {
+		AlertTriangle,
 		Bot,
 		CheckCheck,
 		Clock,
@@ -7,6 +8,8 @@
 		LoaderCircle,
 		Package,
 		Play,
+		ShieldAlert,
+		ShieldCheck,
 		User
 	} from '@lucide/svelte';
 	import { formatHours, type MergedQueueItem } from '#lib/queue';
@@ -14,8 +17,10 @@
 	interface Props {
 		item: MergedQueueItem;
 		canTriage: boolean;
+		checksStarting?: boolean;
 		triageStarting?: boolean;
 		markingSubmitted?: boolean;
+		onRunChecks?: (item: MergedQueueItem) => void;
 		onTriage: (item: MergedQueueItem) => void;
 		onMarkSubmitted?: (item: MergedQueueItem) => void;
 	}
@@ -23,13 +28,52 @@
 	let {
 		item,
 		canTriage,
+		checksStarting = false,
 		triageStarting = false,
 		markingSubmitted = false,
+		onRunChecks,
 		onTriage,
 		onMarkSubmitted
 	}: Props = $props();
 
 	const rec = $derived(item.coordinator?.recommendation ?? null);
+	const audit = $derived(item.coordinator?.audit ?? null);
+	const auditBadge = $derived.by(() => {
+		if (!audit) return null;
+		if (audit.blockerFailCount > 0) {
+			return {
+				kind: 'blocker' as const,
+				label: `Blocker Fail (${audit.blockerFailCount})`,
+				tone: 'preset-tonal-error',
+				title: `Blocking static check failure(s): ${audit.failedBlockerIds.join(', ') || audit.blockerFailCount}`
+			};
+		}
+		if (audit.failCount > 0) {
+			return {
+				kind: 'fail' as const,
+				label: `${audit.failCount} Static Fail`,
+				tone: 'preset-tonal-warning',
+				title: `${audit.failCount} non-blocking fail(s), ${audit.warnCount} warn(s), ${audit.passCount} pass(es)`
+			};
+		}
+		if (audit.errorCount > 0) {
+			return {
+				kind: 'error' as const,
+				label: `Check Error (${audit.errorCount})`,
+				tone: 'preset-tonal-error',
+				title: `${audit.errorCount} static check(s) errored`
+			};
+		}
+		if (!rec) {
+			return {
+				kind: 'ok' as const,
+				label: 'Checks OK',
+				tone: 'preset-tonal-success',
+				title: `${audit.passCount} pass(es), ${audit.warnCount} warn(s)`
+			};
+		}
+		return null;
+	});
 	const recBadge = $derived.by(() => {
 		if (item.triageState === 'triaging') {
 			return { label: 'Triaging…', tone: 'preset-tonal-primary' };
@@ -109,6 +153,19 @@
 			<span class="badge preset-tonal-warning text-xs">Held by {item.ariClaim.byName}</span>
 		{/if}
 
+		{#if auditBadge}
+			<span class="badge {auditBadge.tone} flex items-center gap-1 text-xs" title={auditBadge.title}>
+				{#if auditBadge.kind === 'blocker'}
+					<ShieldAlert class="h-3 w-3" />
+				{:else if auditBadge.kind === 'fail' || auditBadge.kind === 'error'}
+					<AlertTriangle class="h-3 w-3" />
+				{:else}
+					<ShieldCheck class="h-3 w-3" />
+				{/if}
+				<span>{auditBadge.label}</span>
+			</span>
+		{/if}
+
 		<span class="badge {recBadge.tone} flex items-center gap-1 text-xs">
 			{#if item.triageState === 'triaging'}
 				<LoaderCircle class="h-3 w-3 animate-spin" />
@@ -133,6 +190,25 @@
 						<CheckCheck class="h-3.5 w-3.5" />
 					{/if}
 					<span>Mark submitted</span>
+				</button>
+			{/if}
+
+			{#if onRunChecks}
+				<button
+					type="button"
+					class="btn btn-sm preset-tonal-surface"
+					disabled={!canTriage || checksStarting}
+					onclick={() => onRunChecks(item)}
+					title={canTriage
+						? 'Run static checks only (no ACP)'
+						: 'Connect your local daemon to run checks'}
+				>
+					{#if checksStarting}
+						<LoaderCircle class="h-3.5 w-3.5 animate-spin" />
+					{:else}
+						<ShieldCheck class="h-3.5 w-3.5" />
+					{/if}
+					<span>Checks</span>
 				</button>
 			{/if}
 

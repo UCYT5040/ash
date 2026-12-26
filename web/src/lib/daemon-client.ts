@@ -74,6 +74,7 @@ export interface DaemonConfigResponse {
 			allowedOrigins?: string[];
 			enrolledPrograms?: string[];
 			backgroundTriageConcurrency?: number;
+			backgroundMode?: 'triage' | 'checks';
 		};
 	};
 	resolved: {
@@ -98,6 +99,7 @@ export interface DaemonConfigResponse {
 			allowedOrigins: string[];
 			enrolledPrograms: string[];
 			backgroundTriageConcurrency: number;
+			backgroundMode: 'triage' | 'checks';
 		};
 	};
 	secrets: {
@@ -126,6 +128,7 @@ export interface DaemonStatusResponse extends DaemonConfigResponse {
 	};
 	backgroundTriage: {
 		enabled: boolean;
+		mode?: 'triage' | 'checks';
 		enrolledPrograms: string[];
 		concurrency: number;
 		activeBackground: number;

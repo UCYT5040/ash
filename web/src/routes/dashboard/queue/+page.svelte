@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { Activity, LoaderCircle } from '@lucide/svelte';
+	import { Activity, LoaderCircle, ShieldCheck } from '@lucide/svelte';
 	import { invalidateAll, replaceState } from '$app/navigation';
 	import { page } from '$app/state';
 	import ActiveJobsPanel from '#lib/components/ActiveJobsPanel.svelte';
@@ -16,6 +16,7 @@
 		getAriQueue,
 		getDaemonStatus,
 		listDaemonJobs,
+		startCheckJob,
 		startTriageJob,
 		subscribeDaemonEvents,
 		type AriQueueRow,
@@ -69,7 +70,10 @@
 		'updates',
 		'approved',
 		'changes',
-		'rejected'
+		'rejected',
+		'blocker-fail',
+		'static-fail',
+		'checked-only'
 	]);
 
 	let { data }: PageProps = $props();
@@ -97,6 +101,8 @@
 	let programState = $state<Record<string, ProgramPaginationState>>({});
 	let localProgramNames = $state<Record<string, string>>({});
 	let startingKeys = $state<Record<string, boolean>>({});
+	let checkingKeys = $state<Record<string, boolean>>({});
+	let checkingAll = $state(false);
 	let markingKeys = $state<Record<string, boolean>>({});
 	const reconcileCheckedKeys = new Set<string>();
 	let showJobsPanel = $state(false);
@@ -211,11 +217,22 @@
 				if (job.status === 'completed' || job.status === 'failed' || job.status === 'skipped') {
 					void invalidateAll();
 					if (job.status === 'failed' && job.error) {
-						toaster.error({ title: `Triage failed (${job.projectId})`, description: job.error });
+						toaster.error({
+							title:
+								job.kind === 'check'
+									? `Static checks failed (${job.projectId})`
+									: `Triage failed (${job.projectId})`,
+							description: job.error
+						});
 					} else if (job.status === 'completed') {
 						toaster.success({
-							title: `Triage finished (${job.projectId})`,
-							description: job.summary ?? 'Recommendation is ready.'
+							title:
+								job.kind === 'check'
+									? `Static checks finished (${job.projectId})`
+									: `Triage finished (${job.projectId})`,
+							description:
+								job.summary ??
+								(job.kind === 'check' ? 'Static checks completed.' : 'Recommendation is ready.')
 						});
 					}
 				}
@@ -530,6 +547,71 @@
 		}
 	}
 
+	async function handleRunChecks(item: MergedQueueItem) {
+		if (!daemon) return;
+		const key = `${item.programSlug}:${item.projectId}`;
+		checkingKeys = { ...checkingKeys, [key]: true };
+		try {
+			const res = await startCheckJob(daemon.daemonUrl, daemon.daemonToken, {
+				programSlug: item.programSlug,
+				projectId: item.projectId
+			});
+			jobs = [res.job, ...jobs.filter((j) => j.id !== res.job.id)];
+			toaster.success({
+				title: 'Static checks started',
+				description: `Running static checks (without ACP) for ${item.title}.`
+			});
+		} catch (err) {
+			toaster.error({
+				title: 'Could not start static checks',
+				description: err instanceof Error ? err.message : String(err)
+			});
+		} finally {
+			const next = { ...checkingKeys };
+			delete next[key];
+			checkingKeys = next;
+		}
+	}
+
+	async function handleRunAllChecks() {
+		if (!daemon || checkingAll) return;
+		const targets = visibleItems.filter((item) => {
+			if (!item.inLiveAriQueue) return false;
+			return !jobs.some(
+				(j) =>
+					(j.status === 'queued' || j.status === 'running') &&
+					j.programSlug === item.programSlug &&
+					j.projectId === item.projectId
+			);
+		});
+		if (targets.length === 0) {
+			toaster.info({ title: 'No eligible submissions to check' });
+			return;
+		}
+		checkingAll = true;
+		let started = 0;
+		try {
+			for (const item of targets) {
+				try {
+					const res = await startCheckJob(daemon.daemonUrl, daemon.daemonToken, {
+						programSlug: item.programSlug,
+						projectId: item.projectId
+					});
+					jobs = [res.job, ...jobs.filter((j) => j.id !== res.job.id)];
+					started += 1;
+				} catch {
+					// Keep queueing remaining items.
+				}
+			}
+			toaster.success({
+				title: `Queued static checks for ${started} project${started === 1 ? '' : 's'}`,
+				description: 'ACP triage will not run for these jobs.'
+			});
+		} finally {
+			checkingAll = false;
+		}
+	}
+
 	async function handleTriage(item: MergedQueueItem) {
 		if (!daemon) return;
 		const key = `${item.programSlug}:${item.projectId}`;
@@ -599,24 +681,40 @@
 			</p>
 		</div>
 		{#if daemon}
-			<button
-				type="button"
-				class="btn btn-sm {activeJobCount > 0
-					? 'preset-tonal-primary'
-					: 'preset-tonal-surface'}"
-				onclick={() => (showJobsPanel = !showJobsPanel)}
-			>
-				{#if activeJobCount > 0}
-					<span class="bg-primary-500 h-2 w-2 animate-pulse rounded-full"></span>
-				{:else}
-					<Activity class="h-3.5 w-3.5" />
-				{/if}
-				<span>
-					{activeJobCount > 0
-						? `${activeJobCount} active job${activeJobCount === 1 ? '' : 's'}`
-						: 'Jobs'}
-				</span>
-			</button>
+			<div class="flex flex-wrap items-center gap-2">
+				<button
+					type="button"
+					class="btn btn-sm preset-tonal-surface"
+					disabled={checkingAll || visibleItems.length === 0}
+					onclick={() => void handleRunAllChecks()}
+					title="Run static checks (including Gemini Decisions) without ACP for all visible projects"
+				>
+					{#if checkingAll}
+						<LoaderCircle class="h-3.5 w-3.5 animate-spin" />
+					{:else}
+						<ShieldCheck class="h-3.5 w-3.5" />
+					{/if}
+					<span>Run static checks</span>
+				</button>
+				<button
+					type="button"
+					class="btn btn-sm {activeJobCount > 0
+						? 'preset-tonal-primary'
+						: 'preset-tonal-surface'}"
+					onclick={() => (showJobsPanel = !showJobsPanel)}
+				>
+					{#if activeJobCount > 0}
+						<span class="bg-primary-500 h-2 w-2 animate-pulse rounded-full"></span>
+					{:else}
+						<Activity class="h-3.5 w-3.5" />
+					{/if}
+					<span>
+						{activeJobCount > 0
+							? `${activeJobCount} active job${activeJobCount === 1 ? '' : 's'}`
+							: 'Jobs'}
+					</span>
+				</button>
+			</div>
 		{/if}
 	</header>
 
@@ -725,8 +823,10 @@
 				<QueueRow
 					{item}
 					canTriage={Boolean(daemon)}
+					checksStarting={Boolean(checkingKeys[`${item.programSlug}:${item.projectId}`])}
 					triageStarting={Boolean(startingKeys[`${item.programSlug}:${item.projectId}`])}
 					markingSubmitted={Boolean(markingKeys[`${item.programSlug}:${item.projectId}`])}
+					onRunChecks={(row) => void handleRunChecks(row)}
 					onTriage={(row) => void handleTriage(row)}
 					onMarkSubmitted={(row) => void handleMarkSubmitted(row)}
 				/>

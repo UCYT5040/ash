@@ -112,11 +112,15 @@ export interface ResolvedCoordinatorConfig {
   reviewerId: string;
 }
 
+export const backgroundModeSchema = z.enum(["triage", "checks"]);
+export type BackgroundMode = z.infer<typeof backgroundModeSchema>;
+
 export const daemonConfigSchema = z.object({
   port: z.number().int().min(1024).max(65535).optional(),
   allowedOrigins: z.array(httpUrlSchema).optional(),
   enrolledPrograms: z.array(z.string().min(1)).optional(),
   backgroundTriageConcurrency: z.number().int().min(0).max(8).optional(),
+  backgroundMode: backgroundModeSchema.optional(),
 });
 export type DaemonConfig = z.infer<typeof daemonConfigSchema>;
 
@@ -125,6 +129,7 @@ export interface ResolvedDaemonConfig {
   allowedOrigins: string[];
   enrolledPrograms: string[];
   backgroundTriageConcurrency: number;
+  backgroundMode: BackgroundMode;
 }
 
 export const configSchema = z.object({
@@ -324,6 +329,7 @@ export function resolveDaemonConfig(config: AshConfig): ResolvedDaemonConfig {
     allowedOrigins: [...new Set((config.daemon?.allowedOrigins ?? []).map((u) => u.trim()).filter(Boolean))],
     enrolledPrograms: [...new Set((config.daemon?.enrolledPrograms ?? []).map((p) => p.trim()).filter(Boolean))],
     backgroundTriageConcurrency: config.daemon?.backgroundTriageConcurrency ?? 0,
+    backgroundMode: config.daemon?.backgroundMode ?? "triage",
   };
 }
 

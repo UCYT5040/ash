@@ -37,6 +37,7 @@ import {
 } from "../config/credentials";
 import {
   acpProviderSchema,
+  backgroundModeSchema,
   decisionProviderSchema,
   normalizeBaseUrl,
   readConfig,
@@ -127,6 +128,7 @@ const configPatchSchema = z.object({
       allowedOrigins: z.array(httpUrlSchema).nullable().optional(),
       enrolledPrograms: z.array(z.string().min(1)).nullable().optional(),
       backgroundTriageConcurrency: z.number().int().min(0).max(8).nullable().optional(),
+      backgroundMode: backgroundModeSchema.nullable().optional(),
     })
     .nullable()
     .optional(),
@@ -345,6 +347,13 @@ function applyConfigPatch(current: AshConfig, patch: z.infer<typeof configPatchS
           merged.backgroundTriageConcurrency = patch.daemon.backgroundTriageConcurrency;
         }
       }
+      if (patch.daemon.backgroundMode !== undefined) {
+        if (patch.daemon.backgroundMode === null) {
+          delete merged.backgroundMode;
+        } else {
+          merged.backgroundMode = patch.daemon.backgroundMode;
+        }
+      }
       if (Object.keys(merged).length === 0) delete next.daemon;
       else next.daemon = merged;
     }
@@ -555,6 +564,7 @@ export async function createDaemonServer(
             coordinator: bridge.getStatus(),
             backgroundTriage: {
               enabled: Boolean(options.enableBackground),
+              mode: daemonCfg.backgroundMode,
               enrolledPrograms: daemonCfg.enrolledPrograms,
               concurrency: daemonCfg.backgroundTriageConcurrency,
               activeBackground: jobs.getActiveCount("background"),

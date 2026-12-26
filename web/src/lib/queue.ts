@@ -44,7 +44,10 @@ export type QueueFacetFilter =
 	| 'updates'
 	| 'approved'
 	| 'changes'
-	| 'rejected';
+	| 'rejected'
+	| 'blocker-fail'
+	| 'static-fail'
+	| 'checked-only';
 
 export interface LiveAriProgramBatch {
 	programSlug: string;
@@ -279,6 +282,21 @@ export function filterAndSortQueueItems(
 		if (
 			(opts.facet === 'approved' || opts.facet === 'changes' || opts.facet === 'rejected') &&
 			item.coordinator?.recommendation?.decision !== opts.facet
+		) {
+			return false;
+		}
+		if (opts.facet === 'blocker-fail' && !(item.coordinator?.audit?.blockerFailCount)) {
+			return false;
+		}
+		if (
+			opts.facet === 'static-fail' &&
+			!(item.coordinator?.audit && item.coordinator.audit.failCount > 0)
+		) {
+			return false;
+		}
+		if (
+			opts.facet === 'checked-only' &&
+			(!item.coordinator?.audit || Boolean(item.coordinator?.recommendation))
 		) {
 			return false;
 		}

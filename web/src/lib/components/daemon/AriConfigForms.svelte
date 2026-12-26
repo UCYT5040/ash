@@ -34,6 +34,7 @@
 		initialEnrolledPrograms?: string[];
 		initialDefaultProgram?: string;
 		initialConcurrency?: number;
+		initialBackgroundMode?: 'triage' | 'checks';
 	}
 
 	let {
@@ -47,7 +48,8 @@
 		initialAriBaseUrl = 'https://ari.hackclub.com',
 		initialEnrolledPrograms = [],
 		initialDefaultProgram = '',
-		initialConcurrency = 0
+		initialConcurrency = 0,
+		initialBackgroundMode = 'triage'
 	}: Props = $props();
 
 	let loadingInitial = $state(true);
@@ -65,6 +67,7 @@
 	let selectedPrograms = $state<string[]>([...initialEnrolledPrograms]);
 	let defaultProgram = $state(initialDefaultProgram);
 	let concurrency = $state(initialConcurrency);
+	let backgroundMode = $state<'triage' | 'checks'>(initialBackgroundMode);
 
 	let stage1Error = $state<string | null>(null);
 	let stage2Error = $state<string | null>(null);
@@ -108,6 +111,7 @@
 				defaultProgram = cfg.config.defaultProgram;
 			}
 			concurrency = cfg.resolved.daemon.backgroundTriageConcurrency;
+			backgroundMode = cfg.resolved.daemon.backgroundMode ?? 'triage';
 
 			if (cookieConfigured) {
 				await loadProgramsFromDaemon();
@@ -190,7 +194,8 @@
 				defaultProgram: defaultProgram.trim() || null,
 				daemon: {
 					enrolledPrograms: selectedPrograms,
-					backgroundTriageConcurrency: normalizedConcurrency
+					backgroundTriageConcurrency: normalizedConcurrency,
+					backgroundMode
 				}
 			});
 
@@ -403,26 +408,40 @@
 						</select>
 					</label>
 
-					<label class="label space-y-1.5">
-						<div class="flex items-center justify-between">
-							<span class="label-text text-sm font-medium">Background triage concurrency</span>
-							<span class="badge preset-tonal-surface text-xs">
-								{concurrency === 0 ? 'Manual only' : `${concurrency} parallel`}
-							</span>
-						</div>
-						<input
-							type="range"
-							min="0"
-							max="8"
-							step="1"
-							class="range w-full"
-							bind:value={concurrency}
-						/>
-						<p class="text-surface-500 text-xs">
-							Defaults to 0 (manual only). Increase to automatically triage enrolled programs in the
-							background.
-						</p>
-					</label>
+					<div class="space-y-4">
+						<label class="label space-y-1.5">
+							<div class="flex items-center justify-between">
+								<span class="label-text text-sm font-medium">Background concurrency</span>
+								<span class="badge preset-tonal-surface text-xs">
+									{concurrency === 0 ? 'Manual only' : `${concurrency} parallel`}
+								</span>
+							</div>
+							<input
+								type="range"
+								min="0"
+								max="8"
+								step="1"
+								class="range w-full"
+								bind:value={concurrency}
+							/>
+							<p class="text-surface-500 text-xs">
+								Defaults to 0 (manual only). Increase to automatically process enrolled programs in
+								the background.
+							</p>
+						</label>
+
+						<label class="label space-y-1.5">
+							<span class="label-text text-sm font-medium">Background mode</span>
+							<select class="select text-sm" bind:value={backgroundMode}>
+								<option value="triage">Full triage (Static checks + ACP)</option>
+								<option value="checks">Static checks only (no ACP)</option>
+							</select>
+							<p class="text-surface-500 text-xs">
+								Static checks only runs automated checks (including Gemini Decisions) without
+								starting ACP agent sessions.
+							</p>
+						</label>
+					</div>
 				</div>
 			{/if}
 

@@ -301,7 +301,11 @@
 						</div>
 					</div>
 					<div class="card preset-filled-surface-100-900 border-surface-200-800 space-y-1 border p-4">
-						<div class="text-surface-500 text-xs font-medium">Background Triage</div>
+						<div class="text-surface-500 text-xs font-medium">
+							{liveStatus.backgroundTriage.mode === 'checks'
+								? 'Background Static Checks'
+								: 'Background Triage'}
+						</div>
 						<div class="text-sm font-semibold">
 							{liveStatus.backgroundTriage.activeBackground} / {liveStatus.backgroundTriage.concurrency} active
 						</div>
@@ -411,6 +415,7 @@
 			initialEnrolledPrograms={liveStatus?.resolved.daemon.enrolledPrograms ?? data.daemon.programs}
 			initialDefaultProgram={liveStatus?.config.defaultProgram ?? ''}
 			initialConcurrency={liveStatus?.resolved.daemon.backgroundTriageConcurrency ?? 0}
+			initialBackgroundMode={liveStatus?.resolved.daemon.backgroundMode ?? 'triage'}
 		/>
 	{:else if activeTab === 'acp'}
 		<AcpConfigForms
